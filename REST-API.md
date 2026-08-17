@@ -40,6 +40,8 @@ Cookies are ignored on `/api/v1` **except** for same-origin browser requests car
 
 Failures return `401` with a JSON body. No redirects on the API surface.
 
+The two credentials are equal on media and settings endpoints, but API keys are **read-only on the identity surface**: any non-GET request under `/auth/me`, `/auth/password`, `/auth/invites`, `/auth/jwt`, or `/users` returns `403` with a key — those actions need a session (Bearer JWT or the SPA cookie). That's why the key-creation example below authenticates with a JWT.
+
 ### Getting an API key
 
 **Account settings → API keys**, or:

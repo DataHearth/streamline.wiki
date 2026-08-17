@@ -131,6 +131,8 @@ curl -H "X-API-Key: $KEY" https://streamline.example.com/api/v1/movies
 
 An API key inherits the full permissions of its owning user — an admin's key is an admin key. Scripts that only need read access should use a key on a member account.
 
+One carve-out: keys are **read-only on the identity surface**. Any non-GET request under `/api/v1/auth/me`, `/auth/password`, `/auth/invites`, `/auth/jwt`, or `/users` returns `403` when authenticated with a key — creating or revoking keys, changing passwords, managing sessions, administering users, and rotating the JWT secret all require a logged-in session (Bearer JWT or the browser cookie). A leaked key therefore can't mint replacement credentials or reshape accounts; it grabs and browses, nothing more. Media and settings endpoints are unaffected.
+
 Admins can revoke any user's keys from Settings → Users.
 
 ---

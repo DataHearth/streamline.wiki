@@ -121,7 +121,7 @@ The avatar menu, top right → **Account settings**.
 - **Sessions** — every device you're logged in on, with the option to revoke any of them
 - **API keys** — create long-lived keys for scripts and mobile apps. Shown once at creation; store it immediately
 
-An API key carries the same permissions as the user that owns it. A key made by an admin is an admin key. If you're wiring up something that only needs to read, make the key on a member account.
+An API key carries the same permissions as the user that owns it. A key made by an admin is an admin key. If you're wiring up something that only needs to read, make the key on a member account. Keys can't touch account security either way — password changes, key/session management, user administration, and JWT rotation refuse keys with `403` and require a logged-in session.
 
 Sessions last `auth.session_ttl` (default 168h — one week) before requiring a fresh login.
 
