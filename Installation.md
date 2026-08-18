@@ -186,12 +186,15 @@ You'll then need to generate a config file. The simplest route is to start the c
 
 ```bash
 helm install streamline oci://ghcr.io/datahearth/charts/streamline \
-  --namespace streamline --create-namespace
+  --namespace streamline --create-namespace \
+  --set image.tag=X.Y.Z
 ```
 
 Pin a chart version with `--version X.Y.Z`.
 
-The chart is versioned **independently** of Streamline itself: a chart fix ships without an app release and vice versa. `--version` selects the chart; the app version it deploys is the chart's `appVersion`, overridable with `--set image.tag=X.Y.Z`. App releases are tagged `vX.Y.Z`, chart releases `chart-vX.Y.Z`.
+**`image.tag` is required** (chart 3.0.0+): the chart never picks a Streamline version for you — you choose the app release to deploy and bump it yourself to upgrade. Installing without it fails with `image.tag is required`. App releases are tagged `vX.Y.Z` (the image tag is `X.Y.Z`), chart releases `chart-vX.Y.Z`.
+
+The chart is versioned **independently** of Streamline itself: a chart fix ships without an app release and vice versa. `--version` selects the chart; `image.tag` selects the app.
 
 Two things about the chart that surprise people:
 
