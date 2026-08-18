@@ -57,7 +57,7 @@ helm install streamline oci://ghcr.io/datahearth/charts/streamline \
   --version X.Y.Z -f values.yaml
 ```
 
-The chart versions independently of the app: `--version` selects the *chart*, and `image.tag` (**required** since chart 3.0.0) selects the app — the chart has no default, so your values file pins the exact Streamline version and upgrades are an explicit `image.tag` bump in git. App releases are tagged `vX.Y.Z`, chart releases `chart-vX.Y.Z`.
+The chart versions independently of the app: `--version` selects the *chart*, and `image.tag` (**required** since chart 2.2.0) selects the app — the chart has no default, so your values file pins the exact Streamline version and upgrades are an explicit `image.tag` bump in git. App releases are tagged `vX.Y.Z`, chart releases `chart-vX.Y.Z`.
 
 ### Non-negotiables
 
