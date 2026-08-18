@@ -99,6 +99,7 @@ Some config is hot — changed through the UI or API, applied immediately, persi
 | Schedule intervals, pause/resume/run | ✅ |
 | `auth.registration_mode`, `auth.session_ttl`, `auth.oidc_default_role` | ✅ |
 | `library.monitor_specials` | ✅ |
+| `library.probe.*` | ✅ Stored immediately; enforced once import verification ships |
 | `ffmpeg.enabled` | ✅ |
 | `ffmpeg.path` | ⚠️ Accepted immediately, but only picked up by the process's prober on the next restart |
 | OIDC providers | ⚠️ CRUD works, but only loaded at startup — restart required |
@@ -182,6 +183,8 @@ Independently of `auth.lockout`, login and registration are rate-limited per IP 
 | `library.series_naming` | template | `{title} ({year})/Season {season}/{title} - S{season:2}E{episode:2} - {episode_title} [{quality}].{ext}` | |
 | `library.import_mode` | enum | `hardlink` | `hardlink` \| `copy` \| `move` |
 | `library.monitor_specials` | bool | `false` | Monitor season 0 on add/discovery. **Runtime-editable** |
+| `library.probe.always_ask` | bool | `false` | Hold every import for manual approval instead of importing straight away. **Runtime-editable.** Accepted and stored today; nothing acts on it until import verification ships |
+| `library.probe.min_duration_ratio` | float | `0.5` | Hold an import when the probed duration falls below this share of the expected runtime — the check for sample clips and truncated remuxes. A ratio, not a percentage: `0.5` is half. Greater than 0, at most 1. **Runtime-editable**, same caveat as above |
 | `library.no_match_cooldown` | duration | `6h` | Quiet period after a search finds nothing acceptable |
 | `library.max_grab_failures` | int | `3` | Consecutive failures before an item is marked failed |
 | `library.keep_torrent_seeding` | bool | `true` | Leave torrents seeding after import |
@@ -328,6 +331,7 @@ Built-in engine only (ignored for external clients):
 | `preferred_resolution` | ✅ | `720p` \| `1080p` \| `2160p` |
 | `min_resolution` | ✅ | Same set |
 | `upgrade_allowed` | | See [Quality Profiles and Naming](Quality-Profiles-and-Naming) |
+| `allowed_codecs` | | ffprobe codec names (`hevc`, `av1`, `h264`, `vp9`, `mpeg2video`). Empty — the default — means any codec. Accepted and stored today; enforcement arrives with import verification |
 
 One profile named `default` (1080p/1080p, upgrades allowed) ships out of the box.
 

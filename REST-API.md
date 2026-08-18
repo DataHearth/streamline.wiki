@@ -256,12 +256,14 @@ It's absent until the file has been probed, and absent again if the probe failed
 
 ```bash
 api "$SL/api/v1/config/ffmpeg"
-# {"enabled":true,"path":"","found":true,"resolved_path":"/usr/local/bin/ffprobe"}
+# {"enabled":true,"path":"","found":true,"resolved_path":"/usr/local/bin/ffprobe","restart_required":false}
 
 api -X PATCH -d '{"enabled":false}' "$SL/api/v1/config/ffmpeg"
 ```
 
-`found` and `resolved_path` are derived from the current process's live prober, not the config file — read-only, sending them in the `PATCH` body has no effect. `path` only takes effect on the next restart, since the prober is built once at boot.
+`found` and `resolved_path` are derived from the current process's live prober, not the config file — read-only, sending them in the `PATCH` body has no effect. `path` only takes effect on the next restart, since the prober is built once at boot: a `PATCH` that changes it comes back with `restart_required: true`, and `found` in that same response still describes the old path. Re-sending the path it already has changes nothing and does not raise the flag.
+
+**Stored, not yet enforced.** `library.probe.always_ask` and `library.probe.min_duration_ratio` (via `GET`/`PATCH /config/library`) and `allowed_codecs` on a quality profile round-trip and persist today, but nothing reads them until import verification ships. Set them now if you like — they apply the moment it does.
 
 ---
 
