@@ -6,6 +6,7 @@ Streamline's API is the same one its own web UI uses — there's no privileged i
 - [Authentication](#authentication)
 - [Conventions](#conventions)
 - [Endpoint map](#endpoint-map)
+- [Media probe](#media-probe)
 - [Worked examples](#worked-examples)
 - [Generating a client](#generating-a-client)
 
@@ -224,6 +225,43 @@ Everything database-backed (movies, series, requests, users, imports) uses numer
 | `GET /auth/config` · `/auth/invite/{token}` | Pre-auth SPA bootstrap |
 | `GET /auth/oidc/{name}/start` · `/callback` | The OIDC flow |
 | `GET /posters/{kind}/{id}/poster.jpg` | Poster proxy |
+
+---
+
+## Media probe
+
+Technical details read from your files with `ffprobe` — resolution, codecs, duration, bitrate. See [Configuration Reference](Configuration-Reference#ffmpeg) for the config side.
+
+**`media_info`** is a nullable object on `MediaFile` (movies) and `Episode` responses:
+
+```json
+{
+  "container": "matroska",
+  "video_codec": "hevc",
+  "width": 3840,
+  "height": 1608,
+  "duration_seconds": 8130,
+  "audio_codec": "eac3",
+  "audio_channels": 6,
+  "bitrate": 24500000,
+  "probed_at": "2026-08-18T12:00:00Z"
+}
+```
+
+It's absent until the file has been probed, and absent again if the probe failed — check for the key, don't assume it's always there. There's no per-stream breakdown (no `audio_tracks`/`subtitles`) in this release.
+
+**`ffmpeg_warn`** on `GET /system/info` is `true` when `ffmpeg.enabled` is true but ffprobe wasn't found on this process — a misconfigured `ffmpeg.path` or a custom build missing the binaries. The key is absent when `ffmpeg.enabled` is false; the operator opted out, so it's not a warning.
+
+**`GET`/`PATCH /config/ffmpeg`** (admin) reads and edits the runtime config:
+
+```bash
+api "$SL/api/v1/config/ffmpeg"
+# {"enabled":true,"path":"","found":true,"resolved_path":"/usr/local/bin/ffprobe"}
+
+api -X PATCH -d '{"enabled":false}' "$SL/api/v1/config/ffmpeg"
+```
+
+`found` and `resolved_path` are derived from the current process's live prober, not the config file — read-only, sending them in the `PATCH` body has no effect. `path` only takes effect on the next restart, since the prober is built once at boot.
 
 ---
 

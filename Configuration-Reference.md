@@ -8,7 +8,7 @@ Every configuration key, its default, and where it can be changed from.
 - [What's editable at runtime](#whats-editable-at-runtime)
 - [CLI](#cli)
 - [Reference](#reference)
-  - [Top level](#top-level) · [server](#server) · [auth](#auth) · [library](#library) · [schedules](#schedules) · [metadata](#metadata) · [log](#log) · [otel](#otel) · [events](#events)
+  - [Top level](#top-level) · [server](#server) · [auth](#auth) · [library](#library) · [schedules](#schedules) · [metadata](#metadata) · [ffmpeg](#ffmpeg) · [log](#log) · [otel](#otel) · [events](#events)
   - [media_server](#media_server) · [download_clients](#download_clients) · [indexers](#indexers) · [quality_profiles](#quality_profiles)
 
 ---
@@ -99,6 +99,8 @@ Some config is hot — changed through the UI or API, applied immediately, persi
 | Schedule intervals, pause/resume/run | ✅ |
 | `auth.registration_mode`, `auth.session_ttl`, `auth.oidc_default_role` | ✅ |
 | `library.monitor_specials` | ✅ |
+| `ffmpeg.enabled` | ✅ |
+| `ffmpeg.path` | ⚠️ Accepted immediately, but only picked up by the process's prober on the next restart |
 | OIDC providers | ⚠️ CRUD works, but only loaded at startup — restart required |
 | Everything else | ❌ File only, restart required |
 
@@ -199,6 +201,7 @@ Go duration strings. All are runtime-editable, pausable and runnable on demand �
 | `schedules.tv_rss_sync` | `15m` | | `schedules.cleanup` | `24h` |
 | `schedules.movie_missing_search` | `12h` | | `schedules.movie_metadata_refresh` | `24h` |
 | `schedules.tv_missing_search` | `12h` | | `schedules.tv_metadata_refresh` | `24h` |
+| `schedules.media_probe` | `15m` | | | |
 
 **Deprecated aliases**, still honoured with a warning at boot: `rss_sync` (→ `movie_rss_sync`), `missing_search`, `metadata_refresh` and `orphan_scan` (each → both the `movie_*` and `tv_*` keys).
 
@@ -212,6 +215,17 @@ Go duration strings. All are runtime-editable, pausable and runnable on demand �
 | `metadata.tmdb_region` | ISO 3166-1 α-2 | `FR` | Uppercase. Drives which country's digital release dates feed the calendar — set it to yours |
 
 Both keys have `_file` twins.
+
+### ffmpeg
+
+Backs the media probe feature: technical details (resolution, codecs, duration, bitrate) read from your files with `ffprobe` and shown as `media_info` on movies and episodes. See [REST API](REST-API#media-probe).
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `ffmpeg.enabled` | bool | `true` | Turns probing off entirely. **Runtime-editable** |
+| `ffmpeg.path` | path | `""` | A **directory** holding the `ffmpeg`/`ffprobe` binaries — not a binary path. Empty resolves via `$PATH`. Read once at boot; changing it needs a restart |
+
+Missing binaries (or `enabled: false`) degrade gracefully — imports and library scans work exactly as they did before this feature existed, just without `media_info`. Nothing errors at boot. `GET /api/v1/system/info` surfaces `ffmpeg_warn: true` when probing is enabled but ffprobe wasn't found; the official Docker image ships the binaries, so this only bites custom builds or `path` misconfiguration.
 
 ### log
 

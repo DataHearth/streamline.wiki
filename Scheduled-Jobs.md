@@ -25,6 +25,7 @@ Everything Streamline does on its own is a named job on a fixed interval. All of
 | `movie-orphan-scan` | `6h` | `schedules.movie_orphan_scan` | Finds untracked video files under `movie_path` and queues them for review |
 | `tv-orphan-scan` | `6h` | `schedules.tv_orphan_scan` | Same, under `series_path` |
 | `drift-check` | `15m` | `schedules.drift_check` | Detects tracked files that have vanished from disk |
+| `media-probe` | `15m` | `schedules.media_probe` | Backfills ffprobe technical info (`media_info`) onto `MediaFile` rows the importer didn't probe inline — adoption, orphan scan, bulk import. 25 rows/tick, oldest first. No-ops when `ffmpeg.enabled` is false or ffprobe isn't found |
 | `cleanup` | `24h` | `schedules.cleanup` | Prunes completed download records and aged-out events |
 | `purge-sessions` | `1h` | — | **System job.** Deletes expired sessions. Not configurable, not controllable |
 
