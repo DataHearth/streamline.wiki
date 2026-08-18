@@ -201,7 +201,7 @@ Everything database-backed (movies, series, requests, users, imports) uses numer
 
 | Method | Path |
 | --- | --- |
-| `GET` `PATCH` | `/config/auth` · `/config/library` |
+| `GET` `PATCH` | `/config/auth` · `/config/library` · `/config/ffmpeg` |
 | `GET` `POST` | `/config/oidc` |
 | `GET` `PATCH` `DELETE` | `/config/oidc/{name}` |
 | `GET` | `/schedules` · `/schedules/{name}` |
