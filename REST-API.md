@@ -99,7 +99,7 @@ Everything database-backed (movies, series, requests, users, imports) uses numer
 
 ## Endpoint map
 
-107 paths. Grouped, with admin-only marked 🔒.
+109 paths. Grouped, with admin-only marked 🔒.
 
 ### Movies
 
@@ -139,6 +139,7 @@ Everything database-backed (movies, series, requests, users, imports) uses numer
 | `POST` | `/activity/queue/{id}/pause` · `/resume` · `/activity/history/clear-completed` |
 | `GET` | `/activity/pending` 🔒 |
 | `POST` | `/activity/pending/{id}/import` · `/replace` · `/ignore` 🔒 |
+| `POST` | `/downloads/{id}/resolve` 🔒 — release a held download |
 
 ### Requests
 
@@ -263,7 +264,7 @@ api -X PATCH -d '{"enabled":false}' "$SL/api/v1/config/ffmpeg"
 
 `found` and `resolved_path` are derived from the current process's live prober, not the config file — read-only, sending them in the `PATCH` body has no effect. `path` only takes effect on the next restart, since the prober is built once at boot: a `PATCH` that changes it comes back with `restart_required: true`, and `found` in that same response still describes the old path. Re-sending the path it already has changes nothing and does not raise the flag.
 
-**Stored, not yet enforced.** `library.probe.always_ask` and `library.probe.min_duration_ratio` (via `GET`/`PATCH /config/library`) and `allowed_codecs` on a quality profile round-trip and persist today, but nothing reads them until import verification ships. Set them now if you like — they apply the moment it does.
+**Import verification** reads the probe result before an import happens: `library.probe.always_ask` and `library.probe.min_duration_ratio` (via `GET`/`PATCH /config/library`) and `allowed_codecs` on a quality profile decide whether a finished download is imported or [held](#resolving-a-held-download) for a decision. See [Configuration Reference](Configuration-Reference#import-verification) for the checks.
 
 ---
 
@@ -322,6 +323,39 @@ curl -fsS "$SL/health" >/dev/null && echo OK
 watch -n5 "curl -sS -H 'X-API-Key: $KEY' $SL/api/v1/activity/queue \
   | jq -r '.items[] | \"\(.status)\t\(.progress)\t\(.title)\"'"
 ```
+
+### Resolving a held download
+
+A download that fails import verification sits in the queue with
+`"status": "held"` and a `hold_reasons` array — one entry per failed check
+(`corrupt`, `resolution`, `duration`, `codec`, `always_ask`), each naming the
+file, what was expected and what was found. See
+[Configuration Reference](Configuration-Reference#import-verification) for the
+rules and the knobs.
+
+```bash
+api "$SL/api/v1/activity/queue" \
+  | jq '.items[] | select(.status=="held") | {id, title, hold_reasons}'
+```
+
+Every held record needs a decision:
+
+```bash
+# Import it anyway — verification is skipped on the re-run
+api -X POST -d '{"action":"import"}' "$SL/api/v1/downloads/42/resolve"
+
+# Bin it and search again for a replacement
+api -X POST -d '{"action":"regrab"}' "$SL/api/v1/downloads/42/resolve"
+
+# Bin it and stop
+api -X POST -d '{"action":"delete"}' "$SL/api/v1/downloads/42/resolve"
+```
+
+`regrab` and `delete` both remove the torrent **and its files** from the download
+client; they differ only in whether the title goes back to wanted for another
+search. Admin only. `204` on success, `409` when the record exists but is not
+held. There is no release blocklist yet, so a `regrab` may find the same release
+again.
 
 **Add an indexer:**
 

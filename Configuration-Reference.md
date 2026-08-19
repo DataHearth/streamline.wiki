@@ -99,7 +99,7 @@ Some config is hot — changed through the UI or API, applied immediately, persi
 | Schedule intervals, pause/resume/run | ✅ |
 | `auth.registration_mode`, `auth.session_ttl`, `auth.oidc_default_role` | ✅ |
 | `library.monitor_specials` | ✅ |
-| `library.probe.*` | ✅ Stored immediately; enforced once import verification ships |
+| `library.probe.*` | ✅ Applies to the next import — see [Import verification](#import-verification) |
 | `ffmpeg.enabled` | ✅ |
 | `ffmpeg.path` | ⚠️ Accepted immediately, but only picked up by the process's prober on the next restart |
 | OIDC providers | ⚠️ CRUD works, but only loaded at startup — restart required |
@@ -183,14 +183,38 @@ Independently of `auth.lockout`, login and registration are rate-limited per IP 
 | `library.series_naming` | template | `{title} ({year})/Season {season}/{title} - S{season:2}E{episode:2} - {episode_title} [{quality}].{ext}` | |
 | `library.import_mode` | enum | `hardlink` | `hardlink` \| `copy` \| `move` |
 | `library.monitor_specials` | bool | `false` | Monitor season 0 on add/discovery. **Runtime-editable** |
-| `library.probe.always_ask` | bool | `false` | Hold every import for manual approval instead of importing straight away. **Runtime-editable.** Accepted and stored today; nothing acts on it until import verification ships |
-| `library.probe.min_duration_ratio` | float | `0.5` | Hold an import when the probed duration falls below this share of the expected runtime — the check for sample clips and truncated remuxes. A ratio, not a percentage: `0.5` is half. Greater than 0, at most 1. **Runtime-editable**, same caveat as above |
+| `library.probe.always_ask` | bool | `false` | Hold every import for manual approval instead of importing straight away. Needs no ffprobe. **Runtime-editable** |
+| `library.probe.min_duration_ratio` | float | `0.5` | Hold an import when the probed duration falls below this share of the expected runtime — the check for sample clips and truncated remuxes. A ratio, not a percentage: `0.5` is half. Greater than 0, at most 1. **Runtime-editable** |
 | `library.no_match_cooldown` | duration | `6h` | Quiet period after a search finds nothing acceptable |
 | `library.max_grab_failures` | int | `3` | Consecutive failures before an item is marked failed |
 | `library.keep_torrent_seeding` | bool | `true` | Leave torrents seeding after import |
 | `library.import_max_attempts` | int | `3` | Import retries before giving up |
 | `library.allowed_download_roots` | []path | `[]` | If non-empty, a torrent's save path must sit under one of these or import is refused. Security fence — empty disables the check |
 | `library.drift_grace_ticks` | int | `3` | Consecutive `drift_check` ticks a file may be missing before its record is deleted (1–20). At the default 15m interval, 3 ticks ≈ 45 minutes of tolerance for a flaky mount |
+
+#### Import verification
+
+When ffprobe is available (see [`ffmpeg`](#ffmpeg)), Streamline checks a finished
+download against what the release claimed *before* moving anything into the
+library. A file that fails is not imported and not discarded: the record moves
+to `held` and waits for you in Activity → Queue, with one reason per failed
+check.
+
+| Check | Holds when |
+| --- | --- |
+| `corrupt` | ffprobe cannot read the file (reported alone — nothing else is knowable) |
+| `resolution` | The probed resolution is *below* what the release name claimed. Classified by width, so a 1920×800 scope film still counts as 1080p. Higher than claimed never holds |
+| `duration` | Probed duration is under `library.probe.min_duration_ratio` × the title's runtime. Skipped when the runtime is unknown |
+| `codec` | The profile's `allowed_codecs` is non-empty and the probed video codec is not in it |
+| `always_ask` | `library.probe.always_ask` is on and nothing else objected |
+
+A season pack is verified whole: any bad file holds the entire pack before any
+file is moved. Resolve a hold from the UI, or with
+`POST /api/v1/downloads/{id}/resolve` — see
+[REST API](REST-API#resolving-a-held-download).
+
+With ffmpeg disabled or the binary missing, only `always_ask` can hold anything;
+every other check is skipped and imports behave as before.
 
 ### schedules
 
@@ -331,7 +355,7 @@ Built-in engine only (ignored for external clients):
 | `preferred_resolution` | ✅ | `720p` \| `1080p` \| `2160p` |
 | `min_resolution` | ✅ | Same set |
 | `upgrade_allowed` | | See [Quality Profiles and Naming](Quality-Profiles-and-Naming) |
-| `allowed_codecs` | | ffprobe codec names (`hevc`, `av1`, `h264`, `vp9`, `mpeg2video`). Empty — the default — means any codec. Accepted and stored today; enforcement arrives with import verification |
+| `allowed_codecs` | | ffprobe codec names (`hevc`, `av1`, `h264`, `vp9`, `mpeg2video`). Empty — the default — means any codec. A finished download whose video codec isn't listed is [held](#import-verification) for a decision rather than imported |
 
 One profile named `default` (1080p/1080p, upgrades allowed) ships out of the box.
 

@@ -27,14 +27,26 @@ Each row shows progress, speed, ETA, size, which download client is handling it,
 
 You can **pause**, **resume** and **remove** items directly — these act on your actual download client, so pausing here pauses in qBittorrent. Removing asks whether to delete the downloaded data too.
 
-A queue entry is in one of four states:
+A queue entry is in one of five states:
 
 | Status | Meaning |
 | --- | --- |
 | **Downloading** | Normal progress |
 | **Importing** | Downloaded; Streamline is moving it into your library |
+| **Held** | Downloaded, but it failed import verification and is waiting on your decision |
 | **Paused** | Suspended, by you or by the client |
 | **Error** | Something failed — the entry carries a failure reason |
+
+**Held** entries are the only ones whose next move is yours. Streamline probed
+the finished file and it disagrees with what the release claimed — a 720p file
+sold as 1080p, a truncated runtime, a codec your profile doesn't allow, or a
+file ffprobe cannot read at all. Nothing was moved into your library. Open the
+entry and choose: **import anyway**, or delete it — with or without searching
+for a replacement. A season pack is held whole, listing every file that failed.
+
+See [Configuration Reference](Configuration-Reference#import-verification) for
+the checks and how to turn them up or off (including `always_ask`, which holds
+every import for review).
 
 A torrent that shows progress stuck at the same percentage with no speed has no peers. It'll sit there forever — remove it and let Streamline find another release, or search manually and pick one with more seeders.
 
