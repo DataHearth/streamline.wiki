@@ -251,6 +251,8 @@ Technical details read from your files with `ffprobe` — resolution, codecs, du
 
 It's absent until the file has been probed, and absent again if the probe failed — check for the key, don't assume it's always there. There's no per-stream breakdown (no `audio_tracks`/`subtitles`) in this release.
 
+It describes the file's **main** video track and its first audio track. Embedded cover art and poster thumbnails are video streams as far as ffprobe is concerned, so the largest one wins — a 4K film carrying a 300×300 poster reports `3840`, not `300`.
+
 **`ffmpeg_warn`** on `GET /system/info` is `true` when `ffmpeg.enabled` is true but ffprobe wasn't found on this process — a misconfigured `ffmpeg.path` or a custom build missing the binaries. The key is absent when `ffmpeg.enabled` is false; the operator opted out, so it's not a warning.
 
 **`GET`/`PATCH /config/ffmpeg`** (admin) reads and edits the runtime config:

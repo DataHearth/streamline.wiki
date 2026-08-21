@@ -58,7 +58,11 @@ Loosen the profile, or grab the release manually — a manual grab bypasses the 
 
 ## Downloads finish but never import
 
-The torrent completes in your client, and then nothing. This is nearly always a **path problem**, and the logs will name it.
+The torrent completes in your client, and then nothing.
+
+**Check the queue first — it may be waiting on you.** A finished download whose file disagrees with what the release claimed is [held](Activity-and-Calendar#the-queue), not failed: **Activity → Queue** shows it as **Held** with the checks it failed, and nothing moves until you choose import / delete / delete-and-search. From the outside this looks identical to a stall, so rule it out before reading a single log line. If holds aren't something you want, the checks are all configurable — see [Import verification](Configuration-Reference#import-verification).
+
+Otherwise this is nearly always a **path problem**, and the logs will name it.
 
 **Streamline and your download client disagree about where files are.** Your client reports `/downloads/Some.Movie.2024/`; Streamline looks under its own `library.download_path` and finds nothing. In Docker, the two containers must see the same files at the *same paths*.
 
