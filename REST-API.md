@@ -355,9 +355,11 @@ api -X POST -d '{"action":"delete"}' "$SL/api/v1/downloads/42/resolve"
 
 `regrab` and `delete` both remove the torrent **and its files** from the download
 client; they differ only in whether the title goes back to wanted for another
-search. Admin only. `204` on success, `409` when the record exists but is not
-held. There is no release blocklist yet, so a `regrab` may find the same release
-again.
+search. Admin only. `204` on success, `400` for an action other than the three
+above, `409` when the record exists but is not held. A held record also answers
+`409` to the queue verbs (pause, resume, `DELETE /activity/queue/{id}`) — its
+download is finished, so resolving is the only action it accepts. There is no
+release blocklist yet, so a `regrab` may find the same release again.
 
 **Add an indexer:**
 
