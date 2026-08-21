@@ -64,3 +64,7 @@ The canonical, always-current version of this table is [`docs/ROADMAP.md`](https
 - **Contributing** — [CONTRIBUTING.md](https://github.com/datahearth/streamline/blob/main/CONTRIBUTING.md)
 
 Streamline is [GPL-3.0-or-later](https://github.com/datahearth/streamline/blob/main/LICENSE).
+
+---
+
+*These pages live in the main repository under [`docs/wiki/`](https://github.com/datahearth/streamline/tree/main/docs/wiki) and are mirrored here automatically. Edits made through the wiki UI are overwritten on the next sync — send a pull request instead.*
