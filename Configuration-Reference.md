@@ -68,16 +68,17 @@ It is top-level, rather than another field on the `download_clients` entry, so t
 
 That matters for one situation: peering through a commercial VPN that assigns a **forwarded port per session**. Such a port rotates on every reconnect or server change, so it cannot be written into a config file that git owns and mounts read-only.
 
-```yaml
-# gluetun sidecar, on every port reassignment
-VPN_PORT_FORWARDING: "on"
-VPN_PORT_FORWARDING_UP_COMMAND: '/bin/sh -c "... {{PORT}} ..."'
-```
-
 Behaviour worth knowing:
 
 - **It wins wherever it is set.** The entry's own `listen_port` is ignored — a forwarded port is the only value that can be right, and a file naming a different one is stale by construction. Leave it at `0` (the default) to use the entry's value.
-- **It is read once, at startup.** Changing it needs the process restarted; the engine builds its client config during wiring and does not rebind afterwards. A rotation therefore costs one container restart, which is what a gluetun UP command should trigger.
+- **It is read at startup, but that's only the initial bind.** `PUT /api/v1/torrents/listen-port` (admin) moves the running engine's peer sockets to a new port without a restart — it's the endpoint a gluetun sidecar should call on every port reassignment:
+
+  ```yaml
+  VPN_PORT_FORWARDING: "on"
+  VPN_PORT_FORWARDING_UP_COMMAND: '/bin/sh -c "curl -sS --fail -X PUT -H \"X-API-Key: $API_KEY\" -H \"Content-Type: application/json\" -d \"{\\\"port\\\":{{PORT}}}\" http://streamline:8080/api/v1/torrents/listen-port"'
+  ```
+
+  An API key works here even though keys are otherwise locked out of parts of the API — that restriction is scoped to the identity band (`/auth/*`, `/users`), and this endpoint isn't on it. The move is **not persisted**: it only changes what the running process is doing right now, so a restart re-reads `torrent_listen_port`/`STREAMLINE_TORRENT_LISTEN_PORT` from config as before. Keep the sidecar's `UP_COMMAND` as the source of truth for the *current* port; don't expect the config file to reflect it.
 - **It is validated like any port.** A value outside 1–65535 fails config validation at boot rather than being silently ignored.
 - **It applies to the built-in engine only.** External clients (qBittorrent, Transmission, Deluge) manage their own listening port; Streamline never sets it for them.
 
@@ -129,6 +130,7 @@ Some config is hot — changed through the UI or API, applied immediately, persi
 | `library.probe.*` | ✅ Applies to the next import — see [Import verification](#import-verification) |
 | `ffmpeg.enabled` | ✅ |
 | `ffmpeg.path` | ⚠️ Accepted immediately, but only picked up by the process's prober on the next restart |
+| `download.selective_files` | ✅ |
 | OIDC providers | ⚠️ CRUD works, but only loaded at startup — restart required |
 | Everything else | ❌ File only, restart required |
 
@@ -256,7 +258,7 @@ Go duration strings. All are runtime-editable, pausable and runnable on demand �
 | `schedules.tv_rss_sync` | `15m` | | `schedules.cleanup` | `24h` |
 | `schedules.movie_missing_search` | `12h` | | `schedules.movie_metadata_refresh` | `24h` |
 | `schedules.tv_missing_search` | `12h` | | `schedules.tv_metadata_refresh` | `24h` |
-| `schedules.media_probe` | `15m` | | | |
+| `schedules.media_probe` | `15m` | | `schedules.file_selection` | `5s` |
 
 **Deprecated aliases**, still honoured with a warning at boot: `rss_sync` (→ `movie_rss_sync`), `missing_search`, `metadata_refresh` and `orphan_scan` (each → both the `movie_*` and `tv_*` keys).
 
@@ -335,8 +337,19 @@ Per entry:
 | `host` | ✅ | Base URL |
 | `api_key` / `api_key_file` | | Plex uses the PIN flow instead |
 | `enabled` | | |
-| `library_section` | | Section holding movies |
-| `library_section_tv` | | Section holding TV |
+| `library_section` | | Plex section key holding movies |
+| `library_section_tv` | | Plex section key holding TV |
+
+Both section keys are Plex-only. Leave them unset and Streamline looks the section up by matching your library path against the paths Plex reports — which only works when Plex sees the library at the same path Streamline does. In Docker or Kubernetes it usually doesn't (Streamline's `/srv/streamline/movies` is Plex's `/data/movies`), so the lookup misses and Streamline falls back to rescanning **every** section. That works, but it is a bigger scan than you need: set the two keys to scope it. Settings → Media Servers lists the available sections (`POST /api/v1/media-servers/discover`).
+
+### download
+
+Governs [selective file download](First-Run-Setup#selective-file-download) — grabbing an episode-scoped pack downloads only the files that episode needs.
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `download.selective_files` | bool | `false` | Off is bit-for-bit today's whole-torrent grab, and the rollback path. **Runtime-editable** |
+| `download.selection_grace` | duration | `10m` | How long a magnet-sourced selection may sit unresolved before giving up and downloading the release whole |
 
 ### download_clients
 
@@ -383,7 +396,6 @@ Built-in engine only (ignored for external clients):
 | `preferred_resolution` | ✅ | `720p` \| `1080p` \| `2160p` — hard ceiling of the accepted band |
 | `min_resolution` | ✅ | Same set — hard floor |
 | `upgrade_allowed` | | Whether a file already on disk can be replaced by a higher-scoring release. See [Quality Profiles and Naming](Quality-Profiles-and-Naming) |
-| `replace_whole_season` | | Off by default: a season pack replaces only the episodes it individually beats. On: the pack must beat the season's *best* file, and only then replaces the whole season at once — for libraries that want a matched encode across a season more than per-episode maximisation. See [Quality Profiles and Custom Formats](Quality-Profiles-and-Custom-Formats#series-seasons-and-episodes) |
 | `allowed_codecs` | | ffprobe codec names (`hevc`, `av1`, `h264`, `vp9`, `mpeg2video`). Empty — the default — means any codec. A finished download whose video codec isn't listed is [held](#import-verification) for a decision rather than imported |
 | `formats` | | `[{name, score}]` — custom formats (built-in or `custom_formats`) scored for this profile. See [Quality Profiles and Custom Formats](Quality-Profiles-and-Custom-Formats) |
 | `min_score` | | Minimum total matched-format score a release needs to be grabbed. Default `0` |

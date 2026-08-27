@@ -129,6 +129,25 @@ download_clients:
 
 Live torrents get their own page at **Activity → Torrents**, with per-file control. This is the newest part of Streamline — if you have a working qBittorrent, there's no urgency to switch.
 
+### Selective file download
+
+Off by default (`download.selective_files: false`, runtime-editable). Grabbing an episode-scoped release that happens to be a whole-series pack normally downloads the entire pack for one episode. With this on, Streamline downloads only the files an episode grab actually needs — the rest of the torrent's files are skipped at the protocol level, not deleted after the fact.
+
+Once turned on, it applies automatically to every episode grab; there's no per-grab toggle. Every client behaves slightly differently:
+
+| Client | Behavior |
+| --- | --- |
+| Built-in engine | Selects at add time for a `.torrent` release; a magnet downloads nothing until Streamline knows what's inside, then selects |
+| qBittorrent | Adds the torrent stopped, applies the selection, then starts it — qBittorrent refuses to accept a file selection in the same request as a `.torrent` upload. A magnet is added with a stop-after-metadata flag, selected, then started |
+| Deluge | Resolves a magnet's file list *before* admitting it to the session, so it can select on the very first add — no waste either way |
+| Transmission | Selects immediately for a `.torrent` release. For a magnet, Transmission has no way to defer, so it downloads normally until Streamline's next selection pass (every 5 seconds by default) catches up and trims it — a small, bounded amount of extra data rather than the whole torrent |
+
+If nothing in a release actually matches what's wanted, the grab is dropped rather than downloading a pack that would help nobody — for a `.torrent` source before it's even sent to the client, for a magnet by removing the torrent once that becomes clear. A selection that hasn't resolved after 10 minutes (`download.selection_grace`) gives up and downloads the release whole rather than leaving it stuck.
+
+**One related behavior does not depend on this flag.** When the missing-episode search grabs a season pack to fill gaps, any episode you already have that the release beats under your profile's upgrade rules is replaced on import — if it still beats yours once the file itself has been probed, since the importer re-checks each pack member rather than trusting the grab-time decision. With `selective_files` on, the pack downloads the gaps plus exactly those beaten episodes' files; with it off, the whole pack downloads and at least those episodes are replaced — the importer re-decides over every file that arrived, so it can take one the grab-time pass had excluded. See [Upgrades](Quality-Profiles-and-Custom-Formats#upgrades).
+
+The torrent drawer (**Activity → Torrents**) still shows every file with its priority and lets you flip one back on manually before the download finishes — the same control that existed before this feature, now driven automatically as well.
+
 ---
 
 ## 5. Add an indexer
@@ -188,9 +207,18 @@ Full detail — including how 720p/1080p/2160p rank against each other — in [Q
 
 Streamline supports Plex, Jellyfin and Emby. On import it pokes the server to rescan the affected library, and it can deep-link you straight into playback.
 
-For **Plex**, authentication is a PIN pop-up rather than a pasted token — click **Connect**, approve at plex.tv, done. Then use **Discover** to list the server's libraries and pick which section holds your films and which holds your shows.
+For **Plex**, authentication is a PIN pop-up rather than a pasted token — click **Connect**, approve at plex.tv, done. Then click **Discover** and fill in the two section fields:
 
-For **Jellyfin/Emby**, generate an API key in that server's dashboard and paste it in.
+| Field | What it is |
+| --- | --- |
+| **Movie library section** | The Plex library holding your films |
+| **TV library section** | The Plex library holding your shows |
+
+Plex rescans one library at a time, so these are what let a film import poke only your film library and an episode import poke only your TV one. Each dropdown lists only sections of the matching type, so you can't pick a TV library as your movie one by accident.
+
+Both are optional. Left blank, Streamline tries to work the section out by matching your library path against the paths Plex reports — which only lines up when Plex sees the library at the same path Streamline does. In Docker or Kubernetes it usually doesn't (Streamline's `/srv/streamline/movies` is Plex's `/data/movies`), and Streamline falls back to rescanning **every** section. That works, but it means each import also kicks a scan of libraries that have nothing to do with Streamline. Fill the two fields in and it stops guessing.
+
+For **Jellyfin/Emby**, generate an API key in that server's dashboard and paste it in. Neither has a section concept — they take a single "rescan everything" call, so there is nothing to pick.
 
 ---
 
