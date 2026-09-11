@@ -141,7 +141,7 @@ Some config is hot — changed through the UI or API, applied immediately, persi
 | `download.selective_files`, `download.selection_grace` | ✅ | Settings → Library |
 | `ffmpeg.enabled` | ✅ | Settings → Media probe |
 | `ffmpeg.path` | ⚠️ Accepted immediately, but only picked up by the process's prober on the next restart | Settings → Media probe |
-| `transcoding.{enabled,max_concurrent,max_failures,hw_accel,hw_device,verify.*}` | ✅ Read on every worker tick — no restart | Settings → Transcoding |
+| `transcoding.{enabled,max_concurrent,max_failures,defer_hardlinked,hw_accel,hw_device,verify.*}` | ✅ Read on every worker tick — no restart | Settings → Transcoding |
 | `quality_profiles[].transcode` | ⚠️ API and YAML only — the profile form does not edit it | — |
 | `events.retention` | ✅ Applies on the next cleanup run | Settings → General |
 | `metadata.*` | ⚠️ Accepted immediately, but the TMDB and TVDB clients are built at boot — restart required | Settings → Metadata |
@@ -240,13 +240,13 @@ Independently of `auth.lockout`, login and registration are rate-limited per IP 
 | `library.download_path` | path | `/downloads` | Where Streamline reads finished torrents from. Combined with the torrent name: `<download_path>/<torrent.Name>` |
 | `library.movie_naming` | template | `{title} ({year}) {tmdb-{tmdb_id}}/{title} ({year}) [{quality}].{ext}` | See [Quality Profiles and Naming](Quality-Profiles-and-Naming#file-naming) |
 | `library.series_naming` | template | `{title} ({year})/Season {season}/{title} - S{season:2}E{episode:2} - {episode_title} [{quality}].{ext}` | |
-| `library.import_mode` | enum | `hardlink` | `hardlink` \| `copy` \| `move` |
+| `library.import_mode` | enum | `hardlink` | `hardlink` \| `copy` \| `move`. `move` also removes the torrent from its client once the import lands, since it can no longer seed |
 | `library.monitor_specials` | bool | `false` | Monitor season 0 on add/discovery. **Runtime-editable** |
 | `library.probe.always_ask` | bool | `false` | Hold every import for manual approval instead of importing straight away. Needs no ffprobe. **Runtime-editable** |
 | `library.probe.min_duration_ratio` | float | `0.5` | Hold an import when the probed duration falls below this share of the expected runtime — the check for sample clips and truncated remuxes. A ratio, not a percentage: `0.5` is half. Greater than 0, at most 1. **Runtime-editable** |
 | `library.no_match_cooldown` | duration | `6h` | Quiet period after a search finds nothing acceptable |
 | `library.max_grab_failures` | int | `3` | Consecutive failures before an item is marked failed |
-| `library.keep_torrent_seeding` | bool | `true` | Leave torrents seeding after import |
+| `library.keep_torrent_seeding` | bool | `true` | Leave torrents seeding after import. Ignored under `import_mode: move`: a moved torrent has nothing left to seed, so it is removed from the client, with any files the import left behind, as soon as its record imports |
 | `library.import_max_attempts` | int | `3` | Import retries before giving up |
 | `library.allowed_download_roots` | []path | `[]` | If non-empty, a torrent's save path must sit under one of these or import is refused. Security fence — empty disables the check |
 | `library.drift_grace_ticks` | int | `3` | Consecutive `drift_check` ticks a file may be missing before its record is deleted (1–20). At the default 15m interval, 3 ticks ≈ 45 minutes of tolerance for a flaky mount |
@@ -333,6 +333,7 @@ Background re-encoding of imported media. The *rules* live on each quality profi
 | `transcoding.max_failures` | int | `3` | 1–10. Attempts a job gets before it parks as `failed`. A retry from the queue resets the counter. **Runtime-editable** |
 | `transcoding.hw_accel` | string | `auto` | `auto`, `none` or `vaapi`. `auto` probes `hw_device` once and uses VAAPI when the probe passes and the policy's `to.video_codec` has a VAAPI encoder, software otherwise, decided per job; `none` forces software; `vaapi` names the Linux backend explicitly (today it behaves as `auto`). Needs an ffmpeg built with libva: the default image has none, see [Hardware encoding](Installation#hardware-encoding-vaapi). Changing it re-probes on the next job. **Runtime-editable** |
 | `transcoding.hw_device` | string | `/dev/dri/renderD128` | The render node VAAPI opens. Must be passed into a container and be writable by the process (the host's `render` group). Changing it re-probes on the next job. **Runtime-editable** |
+| `transcoding.defer_hardlinked` | bool | `false` | Under `library.import_mode: hardlink`, defer transcoding jobs whose file still shares an inode with the torrent copy until seeding ends. Ignored on Windows and with `copy` or `move` modes. **Runtime-editable** |
 | `transcoding.verify.max_size_percent` | int | `100` | 0–200. Reject a transcode whose output exceeds this share of the source size. Remuxes are exempt. `0` disables. **Runtime-editable** |
 | `transcoding.verify.min_size_percent` | int | `5` | 0–100. Reject any output under this share of the source — a dropped stream or a truncated encode. `0` disables. Must stay below `max_size_percent`. **Runtime-editable** |
 | `transcoding.verify.health_check` | bool | `false` | Fully decode the output before the swap. One extra decode pass per job. **Runtime-editable** |
