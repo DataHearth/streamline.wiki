@@ -47,7 +47,7 @@ Cookies are ignored on `/api/v1` **except** for same-origin browser requests car
 Failures return `401` with a JSON body. No redirects on the API surface.
 
 > [!WARNING]
-> API keys are **read-only on the identity surface**: any non-GET request under `/auth/me`, `/auth/password`, `/auth/invites`, `/auth/jwt`, or `/users` returns `403` with a key — those actions need a session (Bearer JWT or the SPA cookie). The two credentials are otherwise equal on media and settings endpoints. That's why the key-creation example below authenticates with a JWT, not a key.
+> API keys are **read-only on the identity surface**: any non-GET request under `/auth/me`, `/auth/password`, `/auth/invites`, `/auth/jwt`, `/account`, or `/users` returns `403` with a key — those actions need a session (Bearer JWT or the SPA cookie). The two credentials are otherwise equal on media and settings endpoints. That's why the key-creation example below authenticates with a JWT, not a key.
 
 ### Getting an API key
 
@@ -172,6 +172,76 @@ Each facet carries its own `*_total` "all" row (`status_total`, `type_total`, `m
 
 Each of the three search scopes filters the indexer's answer to its own scope — an episode search returns that episode, a season search returns season packs of that season, a series search returns complete/multi-season packs. The episode search additionally carries `hidden_packs` (present only when non-zero): how many packs covering that episode it excluded, so an empty `items` can be told apart from "it only exists inside a pack".
 
+### Music
+
+| Method | Path | Description | Auth |
+|--------|------|-------------|------|
+| `GET` | `/music/search?query=` | Search MusicBrainz for artists; each hit carries `already_added`, `library_id`, `genre`, `area`, `since`. `429` (`code: rate_limited`, `Retry-After`) when MusicBrainz is limiting | Authenticated |
+| `GET` | `/music/search/releases?query=&limit=` | Search MusicBrainz release groups by title or artist (2 to 200 characters, `limit` 1 to 20, `400` outside); each hit carries `mbid`, `title`, `artist`, `artist_mbid`, `year`, `type` and `already_added`. Memoised for 10 minutes. `429` (`code: rate_limited`) when MusicBrainz limits | Authenticated |
+| `GET` | `/music/search/{mbid}` | The hit fields and the detail of one MusicBrainz artist: `overview` (`?lang=en\|fr`, English when that language has no article), `genres`, current `members`, `releases` | Authenticated |
+| `GET` | `/music/artists` | Paginated list (`?page=`, `?limit=` 1-100, `?status=wanted\|downloading\|available`, `?monitored=monitored\|unmonitored`, `?query=` accent-folded over name, sort name, genre and album titles, `?sort=recent\|name`, `?order=`); items carry their albums as tiles with no tracks | Authenticated |
+| `GET` | `/music/artists/counts` | Faceted counts for the list's toolbar: each facet is counted with the other facet's filter applied, each with its own `*_total` row; with no parameters, the whole library | Authenticated |
+| `POST` | `/music/artists` | Add an artist by `mbid` (`monitor` defaults to `all`, optional `quality_profile`); `409` if already added, `422` for an unknown profile or policy, `429` when MusicBrainz is limiting | Member |
+| `GET` | `/music/artists/{id}` | Fetch an artist with its full tree: members, and every album with tracks, credits and personnel (`?lang=en\|fr` picks the overview) | Authenticated |
+| `PATCH` | `/music/artists/{id}` | Update `monitor` (`all`, `future`, `manual`, `none`; re-applied to the existing albums, never touching their status) and `quality_profile` (`422` for an unknown name; empty clears to the default) | Member |
+| `DELETE` | `/music/artists/{id}` | Remove an artist; `?delete_files=true` also deletes files from disk | Member |
+| `POST` | `/music/artists/{id}/refresh-metadata` | Re-fetch the artist and its discography from MusicBrainz; new release groups follow the monitor policy and are hydrated in the background | Member |
+| `POST` | `/music/artists/{id}/rename` | Rename every track file of the artist to `library.music_naming` from database metadata (`?preview=true` returns the plan without applying it); `{artist_id, operations}` | Member |
+| `POST` | `/music/artists/{id}/search-now` | Search and grab the artist's wanted, released albums in the background. `202` | Member |
+| `POST` | `/music/artists/{id}/browse` | Search the indexers for the artist's discography packs; items are plain search results | Member |
+| `POST` | `/music/artists/{id}/grab` | Grab a discography pack: the item of a browse, unchanged. `202`; `422 grab_rejected` when no album of the artist can take it | Member |
+| `GET` | `/music/albums/{id}` | Fetch an album with its tracks, credits and personnel (the object an artist detail embeds) | Authenticated |
+| `PATCH` | `/music/albums/{id}` | Update `monitored`; never changes the artist's policy | Member |
+| `POST` | `/music/albums/{id}/search` | Search the indexers for one album; plain search results, ranked, with the releases the profile rejects kept at the end flagged `rejected` and `reject_reason` | Member |
+| `POST` | `/music/albums/{id}/grab` | Grab a chosen release: an item of a search, unchanged. `202` with no body | Member |
+| `POST` | `/music/albums/{id}/search-now` · `/music/tracks/{id}/search-now` | Run one search-and-grab pass for the album (a track searches its album). `202`; a no-op for an album that is available, upcoming or already downloading | Member |
+| `DELETE` | `/music/tracks/{id}/file` | Delete the track's files from disk and the library, and put an available album back to wanted; `409` when a path is outside the music root | Member |
+| `GET` `POST` | `/music/quality-profiles` | List / create music quality profiles | Authenticated / 🔒 Admin |
+| `PUT` `DELETE` | `/music/quality-profiles/{name}` | Update / delete a music quality profile | 🔒 Admin |
+| `POST` | `/music/quality-profiles/{name}/default` | Make this the default music profile; the way out of the `409` a delete of the default answers | 🔒 Admin |
+
+Adding an artist is two-phase: the request fetches only the artist and its release-group list (`1 + ceil(n/100)` MusicBrainz requests) and answers `201` with one stub album per release group and `hydrating: true`. Tracks, credits, covers, the Wikipedia overview and the photo arrive in the background; poll the detail (`tracks_pending` marks an album still waiting) until `hydrating` is false. MusicBrainz allows one request per second process-wide, shared with every lookup, so the background work yields to interactive requests and spends at most half the budget, about four seconds per album. Poster URLs are not in the payloads: clients build `/posters/artists/{id}/poster.jpg` and `/posters/albums/{id}/poster.jpg` themselves, and `/posters/lookup/...` for a hit not yet added.
+
+An album search or an artist browse answers `422` with `code: no_quality_profile` when there is no usable profile; a refused grab answers `422` with `code: grab_rejected`. A grab flips the album (or, for a pack, every album it links) to `downloading`. The `status` of an album is `upcoming` while it is wanted and dated after today; that of an artist is the rollup over its monitored, non-upcoming albums.
+
+A music quality profile is `{name, tiers, preferred, upgrade_allowed, is_default}`: `tiers` are the quality tiers it accepts, drawn from `hires`, `lossless`, `high`, `standard`, `low` and returned best first, and `preferred` (one of `tiers`, else `422`) is the tier an upgrade stops at. `is_default` marks the profile an artist with an empty `quality_profile` resolves to; deleting it is a `409`, and the first profile created while none resolves becomes the default. `PUT` takes the same body as `POST` and ignores the name in the body.
+
+A music release in a search result carries `source` as a display label (`FLAC 24/96`, `MP3 V0`, `AAC 256`) and `audio_tier` when the release name states its quality; a release that states none stays in the list with `rejected: true` and `reject_reason`. A grab body also accepts `replace_existing: true`: the old files of the tracks the release matches go only after the new ones are placed and verified (for an artist pack, only on the albums that already had files).
+
+### Books
+
+| Method | Path | Description | Auth |
+|--------|------|-------------|------|
+| `GET` | `/books/search?query=&type=` | Search Hardcover for books and series to add (`type` is `book`, `series` or `all`, the default; at least 2 characters). Two Hardcover requests, one with `type`, memoised for 5 minutes. Series named like the query come first, then books, capped at 20. Each hit carries `already_added`, its `library_id`, and for an added series the `cover_id` of its first volume | Authenticated |
+| `GET` | `/books/search/{hardcover_id}?type=book\|series` | One hit plus its detail (overview, genres, pages, editions, `volume_book_ids`), memoised for 10 minutes; also the book arm of `GET /requests/{id}/metadata` | Authenticated |
+| `GET` | `/books` | The shelf: standalone books and series merged into one paged list (`?page=`, `?limit=` 1-100, `?status=`, `?author=`, `?format=`, `?kind=` comma list, `?query=`, `?sort=added\|title\|year`, `?order=`). `type` says which an item is; ids are only unique per `type`. A series volume is never an item of its own | Authenticated |
+| `GET` | `/books/counts` | Faceted counts (status, author, format), each with its own `*_total`; with no parameters the whole library | Authenticated |
+| `POST` | `/books` | Add a book by `hardcover_id` (one Hardcover request; optional `monitor` `both\|ebook\|audiobook\|none` and `quality_profile`). `404` for an unknown Hardcover id, `409` if already in the library, `422` for an unknown monitor or profile, `429` with `Retry-After` and `code: rate_limited`, `503` without a Hardcover key | Member |
+| `GET` | `/books/{id}` | A book with its contributors, editions and the two format slots (state, edition, file, live progress, a replacement under way) | Authenticated |
+| `PATCH` | `/books/{id}` | `monitor`, `preferred_language`, `quality_profile` (empty clears), `kind`, and the pair `format` + `edition_id`; `422` for anything it cannot apply. Changing the edition of a slot that holds a file queues a replacement | Member |
+| `DELETE` | `/books/{id}` | Remove a book; `?delete_files=true` also deletes files. A series volume answers `409` with `code: series_volume`: it goes with its series | Member |
+| `POST` | `/books/{id}/refresh-metadata` | Re-read the book from Hardcover (one request); `404`, `429`, `503` | Member |
+| `POST` | `/books/{id}/rename?preview=` | The rename plan of a book's files, applied unless `preview=true` | Member |
+| `POST` | `/books/{id}/search?kind=ebook\|audiobook` | Interactive search; `kind` omitted searches both slots and merges them. Flat releases (`slot`, the upper-case container in `source`, `bitrate_kbps` for an audiobook), rejected ones kept at the end with `rejected` and `reject_reason`. The language tag of a release is shown, never filtered on | Member |
+| `POST` | `/books/{id}/grab` | Grab a release: a search item, unchanged (`slot` included). The slot is read from the release's container; a `slot` that disagrees answers `422` `code: grab_rejected`, and `?kind=` disagreeing with the body's `slot` answers `400`. `replace_existing: true` removes the slot's old files once the new ones are placed. `202` with no body | Member |
+| `POST` | `/books/{id}/search-now?kind=` | Search the monitored wanted slots in the background and grab the best release; `202 {queued}` is how many slots, `400` for an unknown `kind` | Member |
+| `POST` | `/books/series` | Add a series by `hardcover_id` (optional `monitor` `all\|future\|none`, `quality_profile`). Two Hardcover requests on the HTTP request, the first 20 volumes hydrated and a stub for every other position; the answer has `hydrating: true` and the rest is filled in the background | Member |
+| `GET` | `/books/series/{id}` | A series with its volumes, contributors, `edition` and the `editions` it can be switched to; `hydrating` is true while a volume is still a stub (clients poll) | Authenticated |
+| `PATCH` | `/books/series/{id}` | `monitor` (applied to every volume's ebook slot), `quality_profile` (written through to every volume), `edition` (must be one of `editions`; re-picks only volumes without an ebook file) | Member |
+| `DELETE` | `/books/series/{id}` | Remove a series with its volumes; `?delete_files=true` also deletes files | Member |
+| `POST` | `/books/series/{id}/refresh-metadata` | Re-read the series and its volumes (`1 + ceil(N/20)` requests), adding volumes the skeleton gained | Member |
+| `POST` | `/books/series/{id}/rename?preview=` | The rename plan over every volume | Member |
+| `POST` | `/books/series/{id}/search-now` | Search the wanted volumes with one series query; `202 {queued}` | Member |
+| `GET` `POST` | `/books/quality-profiles` | List / create book quality profiles | Authenticated / 🔒 Admin |
+| `PUT` `DELETE` | `/books/quality-profiles/{name}` | Update / delete a book quality profile | 🔒 Admin |
+| `POST` | `/books/quality-profiles/{name}/default?kind=novel\|bd\|comic\|manga` | Make this the default profile for one book kind (`kind` is required) | 🔒 Admin |
+
+A book quality profile is `{name, upgrade_allowed, ebook: {formats, preferred}, audiobook: {formats, preferred, min_bitrate}, default_for}`: one profile covers both slots, `upgrade_allowed` is one switch for both, ebook `formats` come from `EPUB`, `AZW3`, `MOBI`, `PDF`, `CBZ`, `CBR` and audiobook `formats` from `M4B`, `MP3`, `M4A`, `FLAC` (upper case, best first), `preferred` must be one of the slot's `formats` and `min_bitrate` is kbps from `0` (no floor) to `1024`, else `422`. A book with no profile of its own takes the default of its kind, so `default_for` lists the kinds a profile is the default of; deleting a profile that is any kind's default is a `409`. A grab body also accepts `replace_existing: true`: every file of the grabbed slot is replaced after the new one is placed and verified, and the other slot is never touched.
+
+A slot with no usable quality profile answers `422` with `code: no_quality_profile`, and a refused grab `422` with `code: grab_rejected`. The grab flips the slot to `downloading`. A book's profile is its own, else its series', else the default of its kind.
+
+Books come from Hardcover, which needs `metadata.hardcover_api_key`. Without it the search, add, refresh and request-approve endpoints answer `503` with `code: hardcover_not_configured`, and with `code: hardcover_key_rejected` when a key is set but Hardcover refused it, while browsing the library keeps working. A rate-limited Hardcover is a separate `429` (`code: rate_limited`). The key itself is `hardcover_api_key` on `PATCH /config/metadata` (write-only, restart required, like the TMDB and TVDB keys); the view carries `hardcover_api_key_set` and `hardcover_api_key_file_managed`. There are no authors to follow: people are credits on a book or a series. Poster URLs are not in the payloads: clients build `/posters/books/{id}/poster.jpg` (a series uses `cover_id`, a book's own id), `/posters/authors/{author_id}/poster.jpg` for the author, writer and artist credits, and `/posters/lookup/books/{hardcover_id}/poster.jpg` for a lookup hit not in the library yet.
+
 ### People (cast)
 
 | Method | Path | What it does | Auth |
@@ -258,9 +328,9 @@ The `cast` array on a stored movie or series (`GET /movies/{id}`, `GET /series/{
 
 | Method | Path | What it does | Auth |
 | --- | --- | --- | --- |
-| `GET` `POST` | `/requests` | List / create requests | Any (scoped for `request_only`) |
-| `GET` | `/requests/counts` · `/requests/{id}/metadata` | Counts, request metadata | Any (scoped for `request_only`) |
-| `POST` | `/requests/{id}/approve` | Approve a request | admin, member |
+| `GET` `POST` | `/requests` | List / create requests. `?media_type=` takes a comma list (`book,book_series`; an unknown member is a `400`). A request is a `movie`, `tvshow`, `artist` (by `media_mbid`), `album` (by the release-group `media_mbid`, with `artist_mbid` and `artist_name` as display hints; the response carries the requester's wording as `requested_as` and the verified artist after approval, and approving answers `422` `code: album_not_found` when the release group is not on its artist), `book` or `book_series` (by Hardcover `media_id`) | Any (scoped for `request_only`) |
+| `GET` | `/requests/counts` · `/requests/{id}/metadata` | Counts, request metadata (an artist, book or series request answers the same detail as its lookup; `429` / `503` mean the provider is out of budget or unconfigured) | Any (scoped for `request_only`) |
+| `POST` | `/requests/{id}/approve` | Approve a request with the reviewer's `quality_profile` (empty means the medium's default; a name outside the medium's profiles is a `422`; `429` with `Retry-After` when a book or series request hits Hardcover's limit, `503` without a Hardcover key; the request stays pending). An artist is added monitored `all`, a book `both`, a series `all`; the request turns `available` on the first imported album, or the first imported slot or volume | admin, member |
 | `POST` | `/requests/{id}/deny` · `/reopen` | Deny or reopen a request | admin, member |
 
 ### Config-backed resources
@@ -276,7 +346,7 @@ The `cast` array on a stored movie or series (`GET /movies/{id}`, `GET /series/{
 | `POST` | `/custom-formats/test` | Evaluate a draft condition set against a sample release | 🔒 Admin |
 | `POST` | `/media-servers/discover` | List libraries/sections for a draft (body carries the token) | 🔒 Admin |
 | `POST` | `/media-servers/{name}/discover` | Same, for a saved server, using its stored token | 🔒 Admin |
-| `POST` | `/quality-profiles/{name}/default` | Point `quality_default_profile` at this profile | 🔒 Admin |
+| `POST` | `/quality-profiles/{name}/default` | Make this the default profile. `?media=movie\|series` picks which; absent sets both | 🔒 Admin |
 
 Built-in custom formats are listed alongside user-defined ones (`builtin: true`); `PUT`/`DELETE` against a built-in, or a delete of a format still scored by a quality profile, is `409`. See [Quality Profiles and Custom Formats](Quality-Profiles-and-Custom-Formats).
 
@@ -308,12 +378,14 @@ All four answer `409` while `transcoding.enabled` is false.
 | `GET` `POST` | `/library/imports` | List / start an import scan | 🔒 Admin |
 | `GET` `DELETE` | `/library/imports/{id}` | Fetch / delete a scan | 🔒 Admin |
 | `POST` | `/library/imports/{id}/cancel` · `/commit` | Cancel or commit a scan | 🔒 Admin |
-| `GET` | `/library/imports/{id}/files` · `/shows` | List scanned rows | 🔒 Admin |
-| `PATCH` | `/library/imports/{id}/files/{fileId}` · `/shows/{showId}` | Update a row's match | 🔒 Admin |
+| `GET` | `/library/imports/{id}/files` · `/shows` · `/albums` · `/books` | List scanned rows | 🔒 Admin |
+| `PATCH` | `/library/imports/{id}/files/{fileId}` · `/shows/{showId}` · `/albums/{albumId}` · `/books/{bookId}` | Update a row's match | 🔒 Admin |
 | `POST` | `/library/imports/{id}/decisions` | Bulk decision | 🔒 Admin |
 | `GET` `POST` | `/library/path-migration` | List / start a path migration | 🔒 Admin |
 | `GET` | `/library/path-migration/roots` | List roots | 🔒 Admin |
 | `POST` | `/library/path-migration/preview` | Preview a migration | 🔒 Admin |
+
+An import scan's `kind` takes `movie`, `series`, `music` or `book`. `music` and `book` adopt in place only and reject `mode=rename` with `422`. `music` scans album folders against MusicBrainz; each row carries `tagged_year`, `format` (`FLAC 24/96`, `MP3 320`; the extension when ffprobe is off), `size`, `file_count` and a live `artist_id` (absent when the library lacks the artist, which a commit then adds), and each candidate its `type`. `book` scans ebook and audiobook items against Hardcover; each row carries `parsed_year`, `format`, `size`, `file_count` and `source_path`; starting or committing one without a Hardcover API key answers `503`. A row whose files joined an album or book the library already held ends `attached` rather than `created`. A scan that fails because Hardcover refused the key mid-run carries `failure_code: hardcover_key_rejected` (`hardcover_not_configured` if the key vanished before it ran); every other failure has the free-text `failure_reason` alone.
 
 ### Auth and users
 
@@ -323,6 +395,8 @@ All four answer `409` while `transcoding.enabled` is false.
 | `PUT` | `/auth/password` | Change your password | Any |
 | `GET` `POST` | `/auth/me/api-keys` · `/auth/me/sessions` | List / create your API keys or sessions | Any |
 | `DELETE` | `/auth/me/api-keys/{id}` · `/auth/me/sessions/{id}` | Revoke your own key or session | Any |
+| `GET` `POST` `DELETE` | `/account/subsonic-password` | State (`enabled`, `username`, `created_at`, `last_used_at`, `last_client`, never the secret) / generate-or-rotate (the only response carrying `secret`) / disable your Subsonic password | Any, session only |
+| `GET` `POST` `DELETE` | `/account/opds-token` | The same shape for your OPDS token; `username` is your email and `secret` is the Basic password. Only a hash is stored | Any, session only |
 | `POST` | `/auth/jwt/rotate` | Rotate the JWT signing secret (logs everyone out) | 🔒 Admin |
 | `GET` `POST` | `/auth/invites` | List / create invites | 🔒 Admin |
 | `DELETE` | `/auth/invites/{id}` | Revoke an invite | 🔒 Admin |
@@ -348,7 +422,7 @@ All four answer `409` while `transcoding.enabled` is false.
 
 | Method | Path | What it does | Auth |
 | --- | --- | --- | --- |
-| `GET` | `/calendar/upcoming?from=&to=` | Movie releases (digital, or theatrical when TMDB has no digital date — see `release_type`) and episode air dates | Authenticated |
+| `GET` | `/calendar/upcoming?from=&to=` | Movie releases (digital, or theatrical when TMDB has no digital date — see `release_type`), episode air dates, monitored album releases (`albums`: `id`, `title`, `type`, `artist_id`, `artist_name`, `release_date` as `YYYY-MM-DD`, `status`) and monitored book releases (`books`: `id`, `title`, `author`, `release_date`, `status`, and `series_id`/`series_title`/`position` for a volume; either slot monitored). Albums and books are listed whatever their status; a book's `status` folds its monitored slots (downloading, wanted, paused, available; `skipped` when no monitored slot is left) | Authenticated |
 
 ### Outside `/api/v1`
 
@@ -358,7 +432,8 @@ All four answer `409` while `transcoding.enabled` is false.
 | `POST` | `/auth/login` · `/auth/register` · `/auth/logout` | Cookie-based, `204` on success | None |
 | `GET` | `/auth/config` · `/auth/invite/{token}` | Pre-auth SPA bootstrap | None |
 | `GET` | `/auth/oidc/{name}/start` · `/callback` | The OIDC flow | None |
-| `GET` | `/posters/{kind}/{id}/poster.jpg` | Poster proxy | — |
+| `GET` | `/posters/{kind}/{id}/poster.jpg` | Poster proxy; `kind` is `movies`, `tvshows`, `artists`, `albums`, `books` or `authors` | — |
+| `GET` | `/posters/lookup/{kind}/{key}/poster.jpg` | Art for a title that is not in the library yet: `kind` is `artists` or `albums` (a MusicBrainz id, a release-group id for albums) or `books` (a Hardcover book id). The server fetches it from a source it remembered while serving the lookup, so a tile listed before a restart answers `404` until its search runs again | Session |
 
 ---
 
@@ -399,6 +474,8 @@ Stream data is **aggregate, not per-track**: a count and two language sets. Ther
 It describes the file's **main** video track and its first audio track. Embedded cover art and poster thumbnails are video streams as far as ffprobe is concerned, so the largest one wins — a 4K film carrying a 300×300 poster reports `3840`, not `300`.
 
 **`ffmpeg_warn`** on `GET /system/info` is `true` when `ffmpeg.enabled` is true but ffprobe wasn't found on this process — a misconfigured `ffmpeg.path` or a custom build missing the binaries. The key is absent when `ffmpeg.enabled` is false; the operator opted out, so it's not a warning.
+
+**`hardcover_auth_warn`** on `GET /system/info` is `true` when Hardcover's most recent answer was HTTP 401, which means the configured token was rejected or has expired. The header pill turns amber and Settings → General shows a notice; the flag clears on the next successful Hardcover call. Absent when no 401 is outstanding.
 
 **`GET`/`PATCH /config/ffmpeg`** (admin) reads and edits the runtime config:
 
@@ -561,13 +638,21 @@ Full mental model, condition types and the built-in format library: [Quality Pro
   "seeders": 40,
   "score": 300,
   "rejected": false,
-  "matched_formats": ["remux", "hdr"]
+  "matched_formats": ["remux", "hdr"],
+  "indexer": "my-tracker",
+  "indexer_private": true,
+  "previously_grabbed_at": "2026-09-20T18:04:11Z"
 }
 ```
 
 </details>
 
 Results are sorted `score` descending, ties broken by seeders — not by seeders alone. `rejected: true` releases (resolution outside the profile band, or score below `min_score`) are still returned with a `reject_reason`, so an operator can grab one deliberately; `score`/`rejected`/`reject_reason`/`matched_formats` are all ignored if sent back on a grab request body.
+
+Every browse result also carries two history-and-source facts, both ignored on a grab body:
+
+- **`indexer_private`** — the `private` setting of the configured indexer the release came through. For a tracker behind Prowlarr, `indexer` names that tracker but the flag is the Prowlarr entry's, since Prowlarr does not report privacy on a release. Absent only when that indexer has been removed from the config since.
+- **`previously_grabbed_at`** — when this exact release was last grabbed for the queried item: the movie, or, for an episode, season or series search, any episode of the show. A release matches a download record on info hash when both carry one, and otherwise on title, case-insensitively — so a record whose hash differs is a different upload even under the same name. Failed grabs count; adoption proposals (pending or dismissed) do not. Absent when it was never grabbed.
 
 A result's `download_url` is **not** the indexer's link: that link carries the indexer's API key, so search responses return an opaque handle (`slr1.…`) instead, and `info_url` comes back with its query string stripped. Send the result back unchanged to grab it. Handles stop working when the session secret rotates, so search again after a rotation. A grab body may still carry a plain magnet or a link to one of your configured indexers.
 

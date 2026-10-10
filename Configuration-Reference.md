@@ -98,6 +98,7 @@ Every secret-bearing key has a `_file` twin that reads the value from a path ins
 | `auth.oidc[].client_secret` | `auth.oidc[].client_secret_file` |
 | `metadata.tmdb_api_key` | `metadata.tmdb_api_key_file` |
 | `metadata.tvdb_api_key` | `metadata.tvdb_api_key_file` |
+| `metadata.hardcover_api_key` | `metadata.hardcover_api_key_file` |
 | `indexers[].api_key` | `indexers[].api_key_file` |
 | `download_clients[].password` | `download_clients[].password_file` |
 | `download_clients[].api_key` | `download_clients[].api_key_file` |
@@ -129,7 +130,7 @@ Some config is hot — changed through the UI or API, applied immediately, persi
 | --- | --- | --- |
 | Indexers, download clients, media servers | ✅ Full CRUD | Settings → Connections |
 | Quality profiles, custom formats | ✅ Full CRUD | Settings → Library |
-| `quality_default_profile` | ✅ The ★ button on a profile row | Settings → Quality profiles |
+| `movie_quality_default_profile`, `series_quality_default_profile` | ✅ The film / TV buttons on a profile row | Settings → Quality profiles |
 | Schedule intervals, pause/resume/run | ✅ | Settings → Schedules |
 | `auth.registration_mode`, `auth.session_ttl`, `auth.default_role` | ✅ | Settings → Authentication |
 | `auth.lockout.{threshold,window,duration}` | ✅ | Settings → Authentication |
@@ -144,7 +145,7 @@ Some config is hot — changed through the UI or API, applied immediately, persi
 | `transcoding.{enabled,max_concurrent,max_failures,defer_seeding,hw_accel,hw_device,verify.*}` | ✅ Read on every worker tick — no restart | Settings → Transcoding |
 | `quality_profiles[].transcode` | ⚠️ API and YAML only — the profile form does not edit it | — |
 | `events.retention` | ✅ Applies on the next cleanup run | Settings → General |
-| `metadata.*` | ⚠️ Accepted immediately, but the TMDB and TVDB clients are built at boot — restart required | Settings → Metadata |
+| `metadata.*` | ⚠️ Accepted immediately, but the TMDB, TVDB and Hardcover clients are built at boot — restart required | Settings → Metadata |
 | `log.*`, `otel.endpoint` | ⚠️ Accepted immediately, but the log handlers and OTLP exporters are built at boot — restart required | Settings → General |
 | OIDC providers | ⚠️ CRUD works, but only loaded at startup — restart required | Settings → Single Sign-On |
 | Everything else | ❌ File only, restart required | — |
@@ -199,7 +200,13 @@ Defaults shown are the built-in ones, as emitted by `streamline config init`.
 | `data_dir` | string | `./data` | Runtime data (SQLite DB, posters). **Must already exist.** Pin it to an absolute path in containers |
 | `read_only` | bool | `false` | Reject all runtime config write-backs. For GitOps deploys |
 | `torrent_listen_port` | int | `0` | Overrides the builtin download client's `listen_port`. Top-level so `STREAMLINE_TORRENT_LISTEN_PORT` can reach it — see [torrent_listen_port](#torrent_listen_port) |
-| `quality_default_profile` | string | `default` | Profile used when an item names none |
+| `movie_quality_default_profile` | string | `default` | Profile used when a movie names none |
+| `series_quality_default_profile` | string | `default` | Profile used when a series names none |
+| `quality_default_profile` | string | unset | **Legacy (v1).** One default for both media. Still read: it fills whichever of the two keys above is not set itself, and is never written back |
+| `music_quality_profiles` | list | `[]` | Music quality profiles: `name`, `tiers` (non-empty, from `hires` `lossless` `high` `standard` `low`, any order, stored best first), `preferred` (one of `tiers`: the tier an upgrade stops at), `upgrade_allowed`. Edited through `/music/quality-profiles` or the file, never `/config/*` |
+| `music_quality_default_profile` | string | empty | Music profile used when an artist names none; must name an entry whenever the list has any. The first profile created through the API becomes the default |
+| `book_quality_profiles` | list | one `default` profile | Book quality profiles, one per entry for both slots: `name`, `upgrade_allowed`, `ebook` (`formats` from `EPUB` `AZW3` `MOBI` `PDF` `CBZ` `CBR`, `preferred` one of them) and `audiobook` (`formats` from `M4B` `MP3` `M4A` `FLAC`, `preferred` one of them, `min_bitrate` in kbps from `0` for no floor to `1024`). Formats are upper case. Edited through `/books/quality-profiles` or the file, never `/config/*` |
+| `book_quality_default_profiles` | map | all four = `default` | The profile a book takes when it and its series name none, per book kind: `novel`, `bd`, `comic`, `manga`. Each must name an entry in `book_quality_profiles` whenever that list has any |
 
 ### server
 
@@ -237,10 +244,18 @@ Independently of `auth.lockout`, login and registration are rate-limited per IP 
 | --- | --- | --- | --- |
 | `library.movie_path` | path | `/media/movies` | Movie library root |
 | `library.series_path` | path | `/media/series` | TV library root |
+| `library.music_path` | path | `/data/music` | Music library root. File-only |
+| `library.music_naming` | template | `{Artist}/{Album} ({Year})/{Disc}{Track:02} - {Title}.{ext}` | File-only |
+| `library.ebook_path` | path | `/data/books` | Ebook library root. File-only |
+| `library.ebook_naming` | template | `{Author}/{Title} ({Year})` | Also `{Language}`, `{Series}`, `{Volume}`. File-only |
+| `library.book_series_naming` | template | `{Author}/{Series}/{Series} - Vol. {Volume:02}` | Ebook volumes of a book series; audiobooks keep `audiobook_naming`. Not `library.series_naming`, which is the TV template. File-only |
+| `library.book_language` | string | `en` | ISO 639-1 language a new book prefers; picks the edition of each slot. Editable at runtime |
+| `library.audiobook_path` | path | `/data/audiobooks` | Audiobook library root. File-only |
+| `library.audiobook_naming` | template | `{Author}/{Title} ({Year})` | Folder only; chapter files keep their names. File-only |
 | `library.download_path` | path | `/downloads` | Where Streamline reads finished torrents from. Combined with the torrent name: `<download_path>/<torrent.Name>` |
 | `library.movie_naming` | template | `{title} ({year}) {tmdb-{tmdb_id}}/{title} ({year}) [{quality}].{ext}` | See [Quality Profiles and Naming](Quality-Profiles-and-Naming#file-naming) |
 | `library.series_naming` | template | `{title} ({year})/Season {season}/{title} - S{season:2}E{episode:2} - {episode_title} [{quality}].{ext}` | |
-| `library.import_mode` | enum | `hardlink` | `hardlink` \| `copy` \| `move`. `move` also removes the torrent from its client once the import lands, since it can no longer seed |
+| `library.import_mode` | enum | `hardlink` | `hardlink` \| `copy` \| `move`. `move` also removes the torrent from its client once the import lands, since it can no longer seed. Music always copies instead of hardlinking, and instead of moving while `keep_torrent_seeding` is on: tags are written into the library copy, which must not be the file the torrent is seeding |
 | `library.monitor_specials` | bool | `false` | Monitor season 0 on add/discovery. **Runtime-editable** |
 | `library.probe.always_ask` | bool | `false` | Hold every import for manual approval instead of importing straight away. Needs no ffprobe. **Runtime-editable** |
 | `library.probe.min_duration_ratio` | float | `0.5` | Hold an import when the probed duration falls below this share of the expected runtime — the check for sample clips and truncated remuxes. A ratio, not a percentage: `0.5` is half. Greater than 0, at most 1. **Runtime-editable** |
@@ -304,6 +319,7 @@ All values are Go duration strings, runtime-editable, pausable and runnable on d
 | --- | --- | --- | --- |
 | `metadata.tmdb_api_key` | string | `""` | **Required for movies.** No key, no movie search |
 | `metadata.tvdb_api_key` | string | `""` | **Required for TV.** |
+| `metadata.hardcover_api_key` | string | `""` | **Required for books.** Settable in Settings → Metadata (write-only, restart required) |
 | `metadata.language` | BCP-47 | `en` | Empty lets the provider pick its own default |
 | `metadata.tmdb_region` | ISO 3166-1 α-2 | `FR` | Uppercase. Drives which country's digital release dates feed the calendar — set it to yours |
 
@@ -477,12 +493,13 @@ The built-in engine treats what a release names as untrusted:
 | `use_ssl` | | |
 | `priority` | | 0–255, lower first |
 | `enabled` | | |
+| `private` | | Default `false`. Marks the tracker as private (invite-only, ratio-tracked); manual search shows it on every release from this indexer. A Torznab feed carries no such flag, so this is your word for it. On a Prowlarr entry it applies to every tracker behind it |
 
 ### quality_profiles
 
 | Field | Required | Notes |
 | --- | --- | --- |
-| `name` | ✅ | Referenced by `quality_default_profile` and per-title |
+| `name` | ✅ | Referenced by `movie_quality_default_profile`, `series_quality_default_profile` and per-title |
 | `preferred_resolution` | ✅ | `720p` \| `1080p` \| `2160p` — hard ceiling of the accepted band |
 | `min_resolution` | ✅ | Same set — hard floor |
 | `upgrade_allowed` | | Whether a file already on disk can be replaced by a higher-scoring release. See [Quality Profiles and Naming](Quality-Profiles-and-Naming) |
