@@ -30,7 +30,7 @@ Requests originating from a CIDR in `auth.trusted_networks` are **automatically 
 
 A write (anything but `GET`/`HEAD`/`OPTIONS`) that a browser marks as coming from another site gets no grant: otherwise any web page opened on a trusted machine could post to Streamline with `trusted_role`. It falls back to ordinary authentication, so a script with a real token still works.
 
-The grant also depends on the address you typed into the browser. It applies when you reach Streamline by IP address, `localhost`, a bare machine name (`http://nas:8080`), a name under `.lan`, `.local`, `.home.arpa`, `.internal` or `.localdomain`, or the host in `STREAMLINE_PUBLIC_URL`. Any other domain name gets a login page instead. This blocks *DNS rebinding*, where a malicious site points its own domain at your server's LAN address to drive it from your browser. If you reach Streamline through a public domain, set `STREAMLINE_PUBLIC_URL` to it.
+The grant also depends on the address you typed into the browser. It applies when you reach Streamline by IP address, `localhost`, a bare machine name (`http://nas:8080`), a name under `.lan`, `.local`, `.home.arpa`, `.internal`, `.localdomain` or `.localhost`, or the host in `STREAMLINE_PUBLIC_URL`. Any other domain name gets a login page instead. This blocks *DNS rebinding*, where a malicious site points its own domain at your server's LAN address to drive it from your browser. If you reach Streamline through a public domain, set `STREAMLINE_PUBLIC_URL` to it.
 
 ```yaml
 auth:
@@ -41,10 +41,10 @@ auth:
   trusted_role: member
 ```
 
-The client IP is resolved by chi's `ClientIPFromXFFTrustedProxies(1)` middleware — it derives the client from `X-Forwarded-For` **assuming exactly one trusted proxy in front of Streamline**.
+The client IP is the TCP peer's address unless that peer is one of the reverse proxies listed in `server.trusted_proxies`. Only then is `X-Forwarded-For` read, walked from the right with every trusted-proxy hop skipped, so the address used is the one the outermost of your own proxies saw — the last entry nobody outside can forge. With `server.trusted_proxies` empty (the default) the header is ignored entirely.
 
 > [!WARNING]
-> That assumption is load-bearing. If Streamline is exposed directly, or sits behind a different number of proxies, or behind one that appends to a client-supplied `X-Forwarded-For` instead of overwriting it, **a client can forge a trusted source IP and be granted `trusted_role` with no credentials at all.** Only use this mode when you control the proxy chain, and set `trusted_role` to the least-privileged role that does the job. The default is `member`; `admin` is rarely what you want here.
+> List the proxies themselves in `server.trusted_proxies`, ideally one `/32` (or `/128`) each — **never a client subnet**. Every host inside a listed range counts as a proxy, so naming `192.168.0.0/16` or a Kubernetes pod CIDR lets any machine in it send an `X-Forwarded-For` naming an address in `auth.trusted_networks` and be granted `trusted_role` with no credentials at all. Set `trusted_role` to the least-privileged role that does the job. The default is `member`; `admin` is rarely what you want here.
 
 ### `disabled`
 
@@ -62,11 +62,11 @@ In `full` mode, the middleware picks its credential source by path prefix. This 
 
 1. `X-API-Key: <key>`
 2. `Authorization: Bearer <jwt>`
-3. The `streamline_session` cookie — **only** when the browser sends `Sec-Fetch-Site: same-origin`
+3. The `streamline_session` cookie — **only** when the request is demonstrably same-origin: `Sec-Fetch-Site: same-origin`, or, with that header absent, a single matching `Origin`, or (`GET`/`HEAD` only) a single matching `Referer`. Any other `Sec-Fetch-Site` value is refused
 
 Failure is a `401` with a JSON body.
 
-That third case exists so the SPA can call the API without a second credential. It's gated twice: `SameSite=Lax` on the cookie already blocks cross-origin POSTs, and the `Sec-Fetch-Site` check additionally blocks cross-origin `GET`-via-`fetch`. The header being absent fails closed.
+That third case exists so the SPA can call the API without a second credential. It's gated twice: `SameSite=Lax` on the cookie already blocks cross-origin POSTs, and the same-origin check additionally blocks cross-origin `GET`-via-`fetch`. A request with none of the three headers, or one that does not match, is refused; the `Origin`/`Referer` fallback is what keeps a browser on plain-http LAN installs working, where some omit `Sec-Fetch-Site`.
 
 **Everything else** authenticates by session cookie only. Failure is a `302` to `/login?next=<escaped>`. Bearer tokens are ignored here.
 
@@ -77,9 +77,16 @@ These bypass auth entirely:
 | Path | Purpose |
 | --- | --- |
 | `/health` | Liveness/readiness probe. Bare JSON, not in the OpenAPI spec |
+| `/api/docs`, `/api/v1/openapi.yaml` | The Scalar API browser and the spec it reads |
+| `/static/` | Prefix match — the SPA's scripts, styles, fonts and icons |
 | `/login`, `/register` | SPA shell |
 | `/auth/login`, `/auth/register` | The POST endpoints behind them |
+| `/auth/config`, `/auth/invite/` | What the login page needs before anyone is signed in: the registration mode and SSO buttons, and an invite's bound email |
 | `/auth/oidc/` | Prefix match — the whole OIDC start/callback flow |
+| `/rest/`, `/share/` | The [Subsonic](Subsonic) API and its public share pages. Subsonic authenticates every request itself, from the user name and Subsonic password in the query; a share link is its own credential |
+| `/opds`, `/opds/` | The OPDS catalogue, which authenticates itself by HTTP Basic with your email and OPDS token (both forms are listed because a path ending in `/` matches as a prefix and anything else exactly) |
+
+Neither the Subsonic password nor the OPDS token works anywhere else, and no session cookie, Bearer token or API key works on `/rest` or `/opds`.
 
 ---
 
@@ -98,7 +105,9 @@ Three roles, ranked `admin` (3) > `member` (2) > `request_only` (1):
 | Manage own API keys, sessions, password | ✅ | ✅ | ✅ |
 | Settings, users, indexers, download clients, media servers, quality profiles, schedules, library admin, torrents, transcoding, queue control, adoption review | ✅ | ❌ | ❌ |
 
-That last row is admin-gated end to end: `/config/*`, `/users/*`, `/indexers/*`, `/download-clients/*`, `/media-servers/*`, `/schedules/*`, `/library/*`, `/torrents/*`, `/transcoding/*`, every write under `/quality-profiles/*` and `/activity/*` (pausing, cancelling, clearing, retrying and deciding adoption proposals), plus invites and system info. The reads under `/quality-profiles` and `/activity` stay open to every role.
+That last row is admin-gated end to end: `/config/*`, `/users/*`, `/indexers/*`, `/download-clients/*`, `/media-servers/*`, `/schedules/*`, `/library/*` (except `/library/recent`, the dashboard's arrivals), `/torrents/*`, `/transcoding/*`, every write under `/quality-profiles/*`, `/music/quality-profiles/*`, `/books/quality-profiles/*` and `/activity/*` (pausing, cancelling, clearing, retrying and deciding adoption proposals), the library-wide music actions (`/music/tags/retag`, `/music/monitored-types/apply`), plus invites and system info. The reads under the three quality-profile families and `/activity` stay open to every role.
+
+Music and books follow the same split as movies and series: browsing is open to every role, while adding, editing, searching, grabbing, renaming and a release's tag panel need `member`. Sending a book to your own e-reader is open to every role, `request_only` included.
 
 > [!IMPORTANT]
 > Streamline refuses to delete or demote the **last remaining admin** — regardless of who's asking.
@@ -111,7 +120,7 @@ Sessions are JWTs signed with HMAC using `auth.session_secret`, carried in the `
 
 - `HttpOnly`
 - `SameSite=Lax`
-- `Secure` when the request arrived over TLS **or** carried `X-Forwarded-Proto: https`
+- `Secure` when the request arrived over TLS, when a proxy listed in `server.trusted_proxies` reported `https` (`Forwarded: proto=https`, `X-Forwarded-Proto` or `X-Forwarded-Ssl: on`), or when `STREAMLINE_PUBLIC_URL` is an `https://` address
 
 Each JWT carries a `jti` matched against a server-side session row, so sessions are genuinely revocable rather than merely expiring. Every authenticated request touches the row asynchronously to refresh last-seen.
 
@@ -264,12 +273,12 @@ sequenceDiagram
 Redirect URI:
 
 ```
-<STREAMLINE_PUBLIC_URL or http://server.host:server.port>/auth/oidc/<name>/callback
+<scheme>://<host you reached Streamline on>/auth/oidc/<name>/callback
 ```
 
 Register that exact URI at your IdP, using the `name` you configured.
 
-> The redirect URI is derived per-request from the host you connect on, so multi-domain SSO works without extra config — register each domain's callback at the IdP. `STREAMLINE_PUBLIC_URL` only sets the canonical base for invite links.
+> The redirect URI is derived per-request from the host you connect on, so multi-domain SSO works without extra config — register each domain's callback at the IdP. `STREAMLINE_PUBLIC_URL` does not change it.
 
 ### Account linking
 
@@ -277,7 +286,7 @@ On callback, in order:
 
 1. **Known `(provider, subject)`** → log that user in.
 2. **`email_verified` is false** → reject (`oidc_email_unverified`). Streamline will not link on an unverified email; that would let anyone who can assert an address take over the matching account.
-3. **Existing user with that (lowercased) email** → link the identity and promote `auth_method` from `local` to `both`.
+3. **Existing user with that (lowercased) email** → linked only if the provider's `email_linking` allows adopting that account (`non_admin` or `all`; the default `disabled` never does), then `auth_method` goes from `local` to `both`. Otherwise `oidc_link_not_allowed`.
 4. **New user** → apply `registration_mode`:
    - `open` → create with `auth.default_role`
    - `invite` → consume the earliest unused, unexpired invite bound to that email; no match → `oidc_no_invite`, or `auth.default_role` when the provider sets `auto_provision`
@@ -299,11 +308,12 @@ Callback failures redirect to `/login?error=<code>`:
 | `oidc_email_unverified` | IdP reported the email as unverified |
 | `oidc_registration_disabled` | New user, `registration_mode: disabled` |
 | `oidc_no_invite` | New user, `invite` mode, no matching invite, provider without `auto_provision` |
+| `oidc_link_not_allowed` | An account with that email exists, but the provider's `email_linking` does not allow adopting it |
 | `oidc_provider_error` | The IdP returned an error |
 
 ### Restart requirement
 
-**OIDC providers are only loaded at process start.** UI edits persist but don't take effect until you restart. The Settings → SSO page says so; it's the most common OIDC support question.
+**OIDC providers are only loaded at process start.** UI edits persist but don't take effect until you restart. The Settings → Single Sign-On page says so; it's the most common OIDC support question.
 
 A provider whose config entry sets `allow_admin: true` or an `email_linking` other than `disabled` can't have its issuer changed from the UI or the API (`403`). That trust was granted to the issuer you named in the file, so move it there.
 
@@ -317,7 +327,13 @@ When Streamline is opened from a phone's home screen (see [Install as an app](In
 
 ## Reverse proxies
 
-Forward the scheme, or the `Secure` cookie will be set and then never returned by the browser — producing a login that silently loops.
+List the proxy in `server.trusted_proxies` (its own address, not your LAN) and have it forward the scheme. Streamline believes `X-Forwarded-*` and `Forwarded` headers only from an address in that list; from anyone else they are ignored, so behind an unlisted proxy every client looks like the proxy, and an https login can loop because the cookie's `Secure` flag and the scheme disagree.
+
+```yaml
+server:
+  trusted_proxies:
+    - 10.0.0.5/32      # the reverse proxy itself
+```
 
 ```nginx
 location / {
@@ -334,4 +350,4 @@ Caddy and Traefik set these by default.
 
 Set `STREAMLINE_PUBLIC_URL=https://streamline.example.com` so invite links are absolute and correct.
 
-**If you use `trusted-network` mode behind a proxy**, ensure the proxy *overwrites* `X-Forwarded-For` rather than appending to a client-supplied value. Otherwise a client can forge a trusted source IP and be handed `trusted_role` without credentials.
+**If you use `trusted-network` mode behind a proxy**, the `server.trusted_proxies` entry is what makes the forwarded client address count at all; keep it to the proxy's own address, for the reason in the warning under [`trusted-network`](#trusted-network).

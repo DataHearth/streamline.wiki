@@ -38,7 +38,7 @@ The Helm chart sets `read_only: true` by default.
 
 ### What you must supply yourself
 
-Three values are normally generated on first boot and persisted back into the config. With read-only mode there's nowhere to persist them, so you have to provide them:
+Two values are normally generated on first boot and persisted back into the config, the session secret and the Plex client id; the seed admin's password is generated and only printed. With read-only mode there's nowhere to persist the first two, so supply all three yourself:
 
 | Value | Consequence of omitting it |
 | --- | --- |
@@ -58,7 +58,7 @@ secrets:
   STREAMLINE_AUTH__SESSION_SECRET: "..."
 ```
 
-Also note: **`registration_mode`, `session_ttl`, schedule intervals, indexers, download clients, media servers and quality profiles all become file-only** under read-only mode. Every change is a commit.
+Also note: **`registration_mode`, `session_ttl`, schedule intervals, indexers, download clients, media servers and every quality-profile family (movie/series, music, book) all become file-only** under read-only mode. Every change is a commit. Per-title state lives in the database, not the config, so adding titles, monitoring, requests, users and API keys keep working.
 
 ---
 
@@ -70,7 +70,7 @@ helm install streamline oci://ghcr.io/datahearth/charts/streamline \
   --version X.Y.Z -f values.yaml
 ```
 
-The chart versions independently of the app: `--version` selects the *chart*, and `image.tag` (**required** since chart 2.2.0) selects the app — the chart has no default, so your values file pins the exact Streamline version and upgrades are an explicit `image.tag` bump in git. App releases are tagged `vX.Y.Z`, chart releases `chart-vX.Y.Z`.
+The chart versions independently of the app: `--version` selects the *chart*, and `image.tag` (**required** since chart 2.0.0) selects the app — the chart has no default, so your values file pins the exact Streamline version and upgrades are an explicit `image.tag` bump in git. App releases are tagged `vX.Y.Z`, chart releases `chart-vX.Y.Z`.
 
 ### Non-negotiables
 
@@ -145,7 +145,18 @@ library:
     size: 50Gi
 ```
 
-The chart then points `config.library` at conventional subdirectories: `<mountPath>/media/movies`, `<mountPath>/media/series`, `<mountPath>/downloads`. Set those keys explicitly if you want a different layout and the chart leaves them alone.
+The chart then points `config.library` at conventional subdirectories: `<mountPath>/media/movies`, `<mountPath>/media/series`, `<mountPath>/media/music`, `<mountPath>/media/books`, `<mountPath>/media/audiobooks` and `<mountPath>/downloads`. Set any of those keys explicitly if you want a different layout and the chart leaves it alone. With separate `library.media` and `library.downloads` volumes instead, the music and book roots default to `<media.mountPath>/music`, `/books` and `/audiobooks`.
+
+> [!WARNING]
+> **Upgrading from chart 2.4.0 or older:** those versions left the music and book roots at the binary's defaults, `/data/music`, `/data/books` and `/data/audiobooks`. That is the data PVC, a different filesystem from the downloads, where a hardlink import of an album or a book failed. Newer charts point them at the shared volume. If you already keep albums or books under `/data`, pin the old paths before upgrading, or move the folders to the new ones:
+>
+> ```yaml
+> config:
+>   library:
+>     music_path: /data/music
+>     ebook_path: /data/books
+>     audiobook_path: /data/audiobooks
+> ```
 
 Separate media and downloads volumes are available:
 
@@ -183,7 +194,7 @@ Fine for flat keys. Useless for anything nested inside an array.
 
 ### Array-nested → mounted files
 
-Indexer API keys, download-client passwords and OIDC client secrets all live inside YAML arrays, which don't map onto environment variables. Mount a pre-existing (SOPS-managed, sealed, whatever) Secret as files and reference the paths:
+Indexer API keys, download-client passwords, media-server tokens and OIDC client secrets all live inside YAML arrays, which don't map onto environment variables. Mount a pre-existing (SOPS-managed, sealed, whatever) Secret as files and reference the paths:
 
 ```yaml
 secretFiles:
@@ -209,7 +220,7 @@ config:
         client_secret_file: /etc/streamline/secrets/oidc-secret
 ```
 
-Each Secret key becomes a file under `mountPath`. The ConfigMap stays free of secret values while the config itself remains fully declarative and reviewable.
+Each Secret key becomes a file under `mountPath`. The ConfigMap stays free of secret values while the config itself remains fully declarative and reviewable. The same goes for scalars you would rather not put in an environment variable — `metadata.hardcover_api_key_file`, or `smtp.password_file` for [Send to Kindle](Send-to-Kindle), whose whole `smtp` section is file-only anyway.
 
 Every secret-bearing key has a `_file` twin — the full list is in the [Configuration Reference](Configuration-Reference#secrets).
 
@@ -249,7 +260,7 @@ config:
 
 **OIDC redirect URIs are derived per-request from the host you connect on**, so multi-domain SSO needs no configuration — just register each domain's `/auth/oidc/<name>/callback` at your IdP.
 
-`STREAMLINE_PUBLIC_URL` only sets the canonical base for **invite links**. Without it they fall back to `http://<host>:<port>`, which is ugly but harmless:
+`STREAMLINE_PUBLIC_URL` sets the canonical base for **invite links**; without it they fall back to `http://<host>:<port>`. It also marks the session cookie `Secure` when it is `https://` (the fallback for a proxy that forwards no scheme), and its host is trusted for the same-origin and trusted-network checks. It does not change the OIDC redirect URI, which is built from each request:
 
 ```yaml
 extraEnv:
@@ -291,7 +302,7 @@ curl -sS -X POST -H "X-API-Key: $KEY" -H 'Content-Type: application/json' \
 
 | Field | Notes |
 | --- | --- |
-| `root` | `movies` \| `series` \| `downloads` |
+| `root` | `movies` \| `series` \| `downloads`. The music, ebook and audiobook roots are not covered |
 | `from` | Old prefix. Defaults to the root's current configured value |
 | `to` | New prefix |
 | `move_files` | If true, relocate each file first — a rename when both sides share a filesystem, a copy when they don't. **Rejected for the `downloads` root**, since that data belongs to your download client |
@@ -344,21 +355,22 @@ docker compose start streamline
 On Kubernetes, scale to zero and run the restore from a pod mounting the same PVC, with the same image and config:
 
 ```bash
-kubectl scale -n streamline deploy/streamline --replicas=0
+kubectl scale -n streamline deploy/streamline-streamline --replicas=0
 # in a helper pod using the streamline image, the config and the data PVC:
 streamline --config /etc/streamline/config.yaml restore <file>
-kubectl scale -n streamline deploy/streamline --replicas=1
+kubectl scale -n streamline deploy/streamline-streamline --replicas=1
 ```
 
 ### Off the machine
 
 `<data_dir>/backups` sits on the same disk as the database, so it protects against a bad migration or a mistake, not against losing the disk. Copy it elsewhere too — any backup file can be copied while Streamline runs, since each is complete once it appears under its final name. On Kubernetes, a PVC volume snapshot (CSI snapshots, Velero) of the data volume carries it along.
 
-To pull the newest backup out of a running pod (the image has no `sqlite3`, but it does not need one):
+To take a fresh backup in a running pod (`deploy/<release>-streamline`; `streamline-streamline` with the documented `helm install streamline`), which prints its path:
 
 ```bash
-f=$(kubectl exec -n streamline deploy/streamline -- streamline --config /etc/streamline/config.yaml backup)
-kubectl exec -n streamline deploy/streamline -- cat "$f" > "./$(basename "$f")"
+kubectl exec -n streamline deploy/streamline-streamline -- streamline --config /etc/streamline/config.yaml backup
 ```
+
+The image is distroless: it has no shell, no `cat` and no `tar`, so neither `kubectl exec … cat` nor `kubectl cp` can copy the file out. Read it from a helper pod (busybox, say) that mounts the same data PVC (`<release>-streamline-data`) on the same node, or take a volume snapshot (CSI snapshots, Velero) of that PVC.
 
 Copying `streamline.db` by hand instead needs the server stopped, or its `-wal` and `-shm` files taken at the same instant — a hot copy of `streamline.db` alone is missing recent writes. `streamline restore` refuses a file with a non-empty `-wal` beside it for that reason.

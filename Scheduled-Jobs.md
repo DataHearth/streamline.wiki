@@ -26,13 +26,13 @@ Everything Streamline does on its own is a named job on a fixed interval. All of
 | `tv-metadata-refresh` | `24h` | `schedules.tv_metadata_refresh` | Re-pulls TVDB metadata; discovers new seasons and episodes | UI / API |
 | `music-metadata-refresh` | `24h` | `schedules.music_metadata_refresh` | Refreshes artists from MusicBrainz (at most 10 per run, oldest first) and retries missing album credits | UI / API |
 | `book-metadata-refresh` | `24h` | `schedules.book_metadata_refresh` | Refreshes books and series from Hardcover: series placeholders first, then up to 100 stale books in batches of twenty and up to 5 stale series per run, stopping when the day's request reserve is reached | UI / API |
-| `movie-orphan-scan` | `6h` | `schedules.movie_orphan_scan` | Finds untracked video files under `movie_path` and queues them for review | UI / API |
+| `movie-orphan-scan` | `6h` | `schedules.movie_orphan_scan` | Finds untracked video files under `movie_path` and queues them for review. There is no music or book orphan scan: those libraries are adopted with an [import scan](Importing-an-Existing-Library#music-and-books) | UI / API |
 | `tv-orphan-scan` | `6h` | `schedules.tv_orphan_scan` | Same, under `series_path` | UI / API |
 | `drift-check` | `15m` | `schedules.drift_check` | Detects tracked files that have vanished from disk | UI / API |
 | `media-probe` | `15m` | `schedules.media_probe` | Backfills ffprobe technical info (`media_info`) onto `MediaFile` rows the importer didn't probe inline — adoption, orphan scan, bulk import. 25 rows/tick, oldest first. No-ops when `ffmpeg.enabled` is false or ffprobe isn't found | UI / API |
 | `file-selection` | `30s` | `schedules.file_selection` | Resolves magnet-sourced [selective file downloads](First-Run-Setup#selective-file-download) still waiting to learn what's inside the torrent. While records are actually pending the job re-checks every 5 seconds from inside its own run, so a magnet resolves at that cadence rather than this one; the interval here is only how often it looks for work when there is none. It keeps draining pending records regardless of `download.selective_files` — turning the setting off stops new pending records being created, but records already waiting still have to be resolved | UI / API |
 | `music-tag-sync` | `30m` | `schedules.music_tag_sync` | Writes the tags of every music file waiting for them (500 a run; a manual run takes all), retries files waiting on a torrent still seeding, and asks the media servers to rescan when something was written. Does nothing when `library.music_tags.mode` is `off`. See [Tags and artwork](Music-and-Books#tags-and-artwork) | UI / API |
-| `database-backup` | `24h` | `schedules.database_backup` | Backs the database up into `<data_dir>/backups` and keeps the newest `backup.retention.scheduled` (7). The run at boot, or after a resume or retime, skips when a backup from within the interval already exists, so restarts do not rotate the week out; a manual run always takes one. See [Backups](GitOps-and-Kubernetes#backups) | UI / API |
+| `database-backup` | `24h` | `schedules.database_backup` | Backs the database up into `<data_dir>/backups` and keeps the newest `backup.retention.scheduled` (7). An automatic run (at boot, after a resume or retime, or on the ticker) skips when a scheduled backup from within 90% of the current interval already exists, so restarts do not rotate the week out; a manual run always takes one. See [Backups](GitOps-and-Kubernetes#backups) | UI / API |
 | `cleanup` | `24h` | `schedules.cleanup` | Prunes completed download records and aged-out events | UI / API |
 | `purge-sessions` | `1h` | — | Deletes expired sessions | System job — not controllable |
 | `purge-api-keys` | `1h` | — | Deletes API keys that expired more than a week ago | System job — not controllable |
@@ -118,14 +118,16 @@ Each job reports:
 | `last_error` | Failure message, when `status` is `error` |
 | `progress` | `{done, total}` while a run is in flight and the job counts its work; `null` otherwise |
 
-`progress` comes from the jobs that loop over a known list — both metadata refreshes, both missing searches, the series orphan scan and the media probe report `done` out of `total`. The movie orphan scan and `drift-check` walk without knowing the size up front, so they report `done` with `total: 0`. The Schedules page shows it as "Running 12/240" with a bar under the status, or a bare count where there is no total.
+`progress` comes from the jobs that loop over a known list — every metadata refresh and missing search, `music-tag-sync`, the series orphan scan and the media probe report `done` out of `total`. The movie orphan scan and `drift-check` walk without knowing the size up front, so they report `done` with `total: 0`. The Schedules page shows it as "Running 12/240" with a bar under the status, or a bare count where there is no total.
 
 ### Live updates
 
 `GET /api/v1/schedules/events` is a `text/event-stream` that sends the full schedule list on connect and again whenever anything changes — a run starting, reporting progress or finishing, a pause, resume or interval change. Frames are coalesced to at most four a second and a comment line every 15 seconds keeps idle connections open. The Schedules page uses it instead of polling; it falls back to a 10-second poll while the stream is down.
 
 > [!IMPORTANT]
-> `skipped` is the status worth watching for. It means the job ran but bailed out because a precondition wasn't met — most often **no enabled download client**, which causes all three acquisition jobs (`*-rss-sync`, `*-missing-search`) to give up immediately. A library that never grabs anything, with jobs reporting `skipped`, is almost always this.
+> `skipped` means a tick fired while the previous run of the same job was still going, so that tick did nothing. Sustained, it means the job takes longer than its interval.
+>
+> A missing download client does **not** show in job status: the acquisition jobs (`*-rss-sync`, `*-missing-search`) report `success` and log `…: no enabled download client` at INFO. A library that never grabs anything with no error anywhere is almost always this.
 
 A rising `last_duration_ms` on `*-missing-search` is normal as your wanted list grows; on `drift-check` it usually means slow storage.
 
