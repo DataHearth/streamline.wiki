@@ -523,11 +523,11 @@ Both section keys are Plex-only. Leave them unset and Streamline looks the secti
 
 ### download
 
-Governs [selective file download](First-Run-Setup#selective-file-download) — grabbing an episode-scoped pack downloads only the files that episode needs — and the [free-space check](First-Run-Setup#free-space-check) on every grab.
+Governs [selective file download](First-Run-Setup#selective-file-download) — grabbing an episode-scoped pack downloads only the files that episode needs, and an album or discography pack only the tracks and folders it is for — and the [free-space check](First-Run-Setup#free-space-check) on every grab.
 
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `download.selective_files` | bool | `false` | Off is bit-for-bit today's whole-torrent grab, and the rollback path. **Runtime-editable** |
+| `download.selective_files` | bool | `true` | Off is bit-for-bit the whole-torrent grab, and the rollback path. **Runtime-editable** |
 | `download.selection_grace` | duration | `10m` | How long a magnet-sourced selection may sit unresolved before giving up and downloading the release whole |
 | `download.space_check` | bool | `true` | Refuse a grab that would not fit on the download client's disk once its active downloads finish. **Runtime-editable** |
 | `download.space_reserve_gb` | int (0–255) | `10` | Gigabytes (10^9 bytes) the space check always leaves free on the download disk, for grabs and uploads. **Runtime-editable** |
